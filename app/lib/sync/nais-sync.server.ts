@@ -7,6 +7,8 @@ import {
 import {
   type CreateDeploymentParams,
   createDeployment,
+  type Deployment,
+  getBaselineDeploymentForApp,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
 } from '~/db/deployments.server'
@@ -153,6 +155,13 @@ async function markNaisResourceStatus<T>(
   }
 }
 
+function isDeploymentBeforeBaseline(deployment: Deployment, baselineDate: Date | null): boolean {
+  if (!baselineDate) {
+    return false
+  }
+  return deployment.created_at < baselineDate
+}
+
 async function syncDeploymentsFromNais(
   teamSlug: string,
   environmentName: string,
@@ -188,6 +197,8 @@ async function syncDeploymentsFromNais(
     [],
   )
 
+  const baselineDate: Date | null = (await getBaselineDeploymentForApp(monitoredApp.id))?.created_at ?? null
+
   logger.info(`📦 Processing ${naisDeployments.length} deployments from Nais`)
 
   let newCount = 0
@@ -213,9 +224,9 @@ async function syncDeploymentsFromNais(
       logger.info(`ℹ️  Deployment without repository info (likely deployed outside GitHub Actions): ${naisDep.id}`)
     }
 
-    const existingDep = await getDeploymentByNaisId(naisDep.id, monitoredApp.id)
+    let deployment = await getDeploymentByNaisId(naisDep.id, monitoredApp.id)
 
-    if (existingDep) {
+    if (deployment) {
       logger.info(`⏭️  Deployment already exists: ${naisDep.id}`)
       skippedCount++
     } else {
@@ -236,7 +247,7 @@ async function syncDeploymentsFromNais(
         resources: naisDep.resources.nodes,
       }
 
-      await createDeployment(deploymentParams)
+      deployment = await createDeployment(deploymentParams)
       newCount++
     }
 
@@ -298,7 +309,7 @@ async function syncDeploymentsFromNais(
       })
 
       if (alertCreated) alertsCreated++
-    } else if (repoCheck.repository.status === 'historical') {
+    } else if (repoCheck.repository.status === 'historical' && !isDeploymentBeforeBaseline(deployment, baselineDate)) {
       logger.warn(`⚠️  Deployment from historical repository: ${detectedOwner}/${detectedRepoName}`)
 
       const activeRepo = (await getRepositoriesByAppId(monitoredApp.id)).find((r) => r.status === 'active')

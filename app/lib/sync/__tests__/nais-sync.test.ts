@@ -9,6 +9,7 @@ const {
   fetchNewDeployments,
   findRepositoryForApp,
   getCurrentJobId,
+  getBaselineDeploymentForApp,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
   getMonitoredApplicationById,
@@ -32,6 +33,7 @@ const {
   fetchNewDeployments: vi.fn(),
   findRepositoryForApp: vi.fn(),
   getCurrentJobId: vi.fn(),
+  getBaselineDeploymentForApp: vi.fn(),
   getDeploymentByNaisId: vi.fn(),
   getLatestDeploymentForApp: vi.fn(),
   getMonitoredApplicationById: vi.fn(),
@@ -57,6 +59,7 @@ vi.mock('~/db/application-repositories.server', () => ({
 }))
 vi.mock('~/db/deployments.server', () => ({
   createDeployment,
+  getBaselineDeploymentForApp,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
 }))
@@ -124,7 +127,8 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
     vi.mocked(markNaisApplyActivitySyncComplete).mockResolvedValue(undefined)
     vi.mocked(markNaisApplyActivitySyncFailure).mockResolvedValue(undefined)
     vi.mocked(materializeNaisApplyDeployments).mockResolvedValue(0)
-    vi.mocked(createDeployment).mockResolvedValue(undefined as never)
+    vi.mocked(createDeployment).mockResolvedValue({ id: 77, created_at: new Date('2026-10-10T00:00:00Z') } as never)
+    vi.mocked(getBaselineDeploymentForApp).mockResolvedValue(null)
     vi.mocked(getRepositoriesByAppId).mockResolvedValue([])
     vi.mocked(getCurrentJobId).mockReturnValue(42)
     vi.mocked(markInitialNaisHistorySynced).mockResolvedValue(true)
@@ -283,6 +287,50 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
     expect(createRepositoryAlert).toHaveBeenCalledTimes(2)
     expect(markInitialNaisHistorySynced).toHaveBeenCalledTimes(2)
   })
+
+  it.each([
+    { description: 'there is no baseline', baselineDate: null, expectedAlerts: 1 },
+    { description: 'the deployment is before the baseline', baselineDate: '2026-10-11T00:00:00Z', expectedAlerts: 0 },
+    { description: 'the deployment is after the baseline', baselineDate: '2026-10-09T00:00:00Z', expectedAlerts: 1 },
+  ])(
+    'creates $expectedAlerts historical alerts for a new deployment when $description',
+    async ({ baselineDate, expectedAlerts }) => {
+      vi.mocked(getLatestDeploymentForApp).mockResolvedValue({ nais_deployment_id: 'deployment-0' } as never)
+      vi.mocked(getDeploymentByNaisId).mockResolvedValue(null)
+      vi.mocked(getBaselineDeploymentForApp).mockResolvedValue(
+        baselineDate ? ({ created_at: new Date(baselineDate) } as never) : null,
+      )
+      vi.mocked(fetchNewDeployments).mockResolvedValue({
+        deployments: [
+          {
+            id: 'deployment-1',
+            createdAt: '2026-10-10T00:00:00Z',
+            environmentName: 'prod-gcp',
+            teamSlug: 'team-a',
+            triggerUrl: '',
+            repository: 'navikt/old-repo',
+            commitSha: 'abc123',
+            deployerUsername: null,
+            resources: { nodes: [] },
+          },
+        ],
+        stoppedEarly: false,
+      } as never)
+      vi.mocked(findRepositoryForApp).mockResolvedValue({
+        repository: { status: 'historical' },
+        effectiveOwner: 'navikt',
+        effectiveRepo: 'old-repo',
+        isRedirected: false,
+      } as never)
+      vi.mocked(createRepositoryAlert).mockResolvedValue(true)
+
+      const result = await syncNewDeploymentsFromNais('team-a', 'prod-gcp', 'app-a', monitoredApp.id)
+
+      expect(getBaselineDeploymentForApp).toHaveBeenCalledWith(monitoredApp.id)
+      expect(createRepositoryAlert).toHaveBeenCalledTimes(expectedAlerts)
+      expect(result.alertsCreated).toBe(expectedAlerts)
+    },
+  )
 
   it('does not complete initial history when replay processing an existing deployment fails', async () => {
     const error = new Error('repository persistence failed')

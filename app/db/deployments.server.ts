@@ -889,6 +889,17 @@ export async function getLatestDeploymentForApp(
   return result.rows[0] || null
 }
 
+export async function getBaselineDeploymentForApp(monitoredAppId: number): Promise<Deployment | null> {
+  const result = await pool.query(
+    `SELECT * FROM deployments
+     WHERE monitored_app_id = $1 AND four_eyes_status = 'baseline'
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [monitoredAppId],
+  )
+  return result.rows[0] ?? null
+}
+
 export {
   getVerificationStats,
   updateDeploymentFourEyes,
