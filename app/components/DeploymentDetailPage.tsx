@@ -6,12 +6,13 @@ import {
   ExclamationmarkTriangleIcon,
 } from '@navikt/aksel-icons'
 import { Alert, BodyShort, Box, Button, Detail, Heading, HGrid, HStack, Tag, VStack } from '@navikt/ds-react'
-import { useRef } from 'react'
+import { useId, useRef } from 'react'
 import { Form, Link, useNavigation, useSearchParams } from 'react-router'
 import { ActionAlert } from '~/components/ActionAlert'
 import { BaselineInfo } from '~/components/BaselineInfo'
 import { DeploymentViewLinks } from '~/components/deployments/DeploymentViewLinks'
 import { ExternalLink } from '~/components/ExternalLink'
+import { GitHubMarkdown } from '~/components/GitHubMarkdown'
 import { GoalLinksSection } from '~/components/GoalLinksSection'
 import { UserName } from '~/components/UserName'
 import { deploymentListUrl } from '~/lib/deployment-view'
@@ -92,6 +93,16 @@ export function DeploymentDetailPage({ loaderData, actionData }: DeploymentDetai
   const deviationDialogRef = useRef<HTMLDialogElement>(null)
   const resetVerificationDialogRef = useRef<HTMLDialogElement>(null)
   const status = getFourEyesStatus(deployment)
+  const prDescriptionHeadingId = useId()
+  const prDescriptionRepository =
+    deployment.github_pr_url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+(?:[/?#]|$)/)?.[1] ??
+    (deployment.detected_github_owner && deployment.detected_github_repo_name
+      ? `${deployment.detected_github_owner}/${deployment.detected_github_repo_name}`
+      : null)
+  const prDescriptionSource =
+    [prDescriptionRepository, deployment.github_pr_number ? `PR #${deployment.github_pr_number}` : null]
+      .filter(Boolean)
+      .join(' · ') || 'Pull request'
 
   return (
     <VStack gap="space-32">
@@ -473,17 +484,33 @@ export function DeploymentDetailPage({ loaderData, actionData }: DeploymentDetai
       {deployment.github_pr_data && (
         <VStack gap="space-16">
           {deployment.github_pr_data.body && (
-            <div>
-              <Heading size="medium" level="2">
-                Beskrivelse
-              </Heading>
-              <Box background="neutral-soft" padding="space-16" borderRadius="12" marginBlock="space-8 space-0">
-                <BodyShort style={{ whiteSpace: 'pre-wrap' }}>
-                  {/* biome-ignore lint/security/noDangerouslySetInnerHtml: GitHub PR body contains safe markdown HTML */}
-                  <div dangerouslySetInnerHTML={{ __html: deployment.github_pr_data.body }} />
+            <VStack as="section" gap="space-16" aria-labelledby={prDescriptionHeadingId}>
+              <VStack as="header" gap="space-8">
+                <Heading size="medium" level="2" id={prDescriptionHeadingId}>
+                  PR-beskrivelse fra GitHub
+                </Heading>
+                <HStack gap="space-8" justify="space-between" align="center" wrap>
+                  <Detail style={{ overflowWrap: 'anywhere' }}>{prDescriptionSource}</Detail>
+                  {deployment.github_pr_url && (
+                    <ExternalLink href={deployment.github_pr_url}>Åpne på GitHub</ExternalLink>
+                  )}
+                </HStack>
+                <BodyShort size="small" textColor="subtle">
+                  Innhold fra pull requesten, ikke NDAs vurdering.
                 </BodyShort>
+              </VStack>
+              <Box
+                background="neutral-soft"
+                padding="space-16"
+                borderRadius="12"
+                borderColor="neutral-subtle"
+                borderWidth="1"
+              >
+                <GitHubMarkdown sourceUrl={deployment.github_pr_url ?? undefined}>
+                  {deployment.github_pr_data.body}
+                </GitHubMarkdown>
               </Box>
-            </div>
+            </VStack>
           )}
           <HGrid gap="space-16" columns={{ xs: 2, sm: 3, md: 6 }}>
             <Box padding="space-12" borderRadius="8" background="sunken">
