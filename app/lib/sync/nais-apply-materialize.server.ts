@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRepositoryAlertForDeployment } from '~/db/alerts.server'
 import { getRepositoriesByAppId, upsertNaisApplyRepository } from '~/db/application-repositories.server'
-import { type Deployment, getBaselineDeploymentForApp, upsertNaisApplyDeployment } from '~/db/deployments.server'
+import { type Deployment, getBaselineDeploymentForRepo, upsertNaisApplyDeployment } from '~/db/deployments.server'
 import { getMonitoredApplicationById, type MonitoredApplication } from '~/db/monitored-applications.server'
 import { getNaisApplyActivityEvents, markNaisApplyActivitiesMaterialized } from '~/db/nais-apply-activity.server'
 import { ensureRepositoryRowForGithubRepo, syncRepositoryDefaultBranch } from '~/db/repositories.server'
@@ -198,7 +198,13 @@ export async function materializeNaisApplyDeployments(
   const events = await getNaisApplyActivityEvents(monitoredAppId, { fullHistory: options.fullHistory ?? false })
   const latestApp = await getMonitoredApplicationById(monitoredAppId)
   if (!latestApp) throw new Error(`Application not found in monitored applications: ${monitoredAppId}`)
-  const baselineDate: Date | null = (await getBaselineDeploymentForApp(latestApp.id))?.created_at ?? null
+  const activeRepository = (await getRepositoriesByAppId(latestApp.id)).find(
+    (repository) => repository.status === 'active',
+  )
+  const baselineDate: Date | null = activeRepository
+    ? ((await getBaselineDeploymentForRepo(activeRepository.github_owner, activeRepository.github_repo_name))
+        ?.created_at ?? null)
+    : null
 
   const eligibleEvents = events.filter((event) => {
     if (event.environmentName === latestApp.environment_name) return true
@@ -331,9 +337,6 @@ export async function materializeNaisApplyDeployments(
       claims &&
       !isDeploymentBeforeBaseline(deployment, baselineDate)
     ) {
-      const activeRepository = (await getRepositoriesByAppId(latestApp.id)).find(
-        (repository) => repository.status === 'active',
-      )
       await createRepositoryAlertForDeployment({
         monitoredApplicationId: latestApp.id,
         deploymentId: deployment.id,

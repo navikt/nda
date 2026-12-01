@@ -9,7 +9,7 @@ const {
   fetchNewDeployments,
   findRepositoryForApp,
   getCurrentJobId,
-  getBaselineDeploymentForApp,
+  getBaselineDeploymentForRepo,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
   getMonitoredApplicationById,
@@ -33,7 +33,7 @@ const {
   fetchNewDeployments: vi.fn(),
   findRepositoryForApp: vi.fn(),
   getCurrentJobId: vi.fn(),
-  getBaselineDeploymentForApp: vi.fn(),
+  getBaselineDeploymentForRepo: vi.fn(),
   getDeploymentByNaisId: vi.fn(),
   getLatestDeploymentForApp: vi.fn(),
   getMonitoredApplicationById: vi.fn(),
@@ -59,7 +59,7 @@ vi.mock('~/db/application-repositories.server', () => ({
 }))
 vi.mock('~/db/deployments.server', () => ({
   createDeployment,
-  getBaselineDeploymentForApp,
+  getBaselineDeploymentForRepo,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
 }))
@@ -128,7 +128,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
     vi.mocked(markNaisApplyActivitySyncFailure).mockResolvedValue(undefined)
     vi.mocked(materializeNaisApplyDeployments).mockResolvedValue(0)
     vi.mocked(createDeployment).mockResolvedValue({ id: 77, created_at: new Date('2026-10-10T00:00:00Z') } as never)
-    vi.mocked(getBaselineDeploymentForApp).mockResolvedValue(null)
+    vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(null)
     vi.mocked(getRepositoriesByAppId).mockResolvedValue([])
     vi.mocked(getCurrentJobId).mockReturnValue(42)
     vi.mocked(markInitialNaisHistorySynced).mockResolvedValue(true)
@@ -297,9 +297,12 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
     async ({ baselineDate, expectedAlerts }) => {
       vi.mocked(getLatestDeploymentForApp).mockResolvedValue({ nais_deployment_id: 'deployment-0' } as never)
       vi.mocked(getDeploymentByNaisId).mockResolvedValue(null)
-      vi.mocked(getBaselineDeploymentForApp).mockResolvedValue(
+      vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(
         baselineDate ? ({ created_at: new Date(baselineDate) } as never) : null,
       )
+      vi.mocked(getRepositoriesByAppId).mockResolvedValue([
+        { github_owner: 'navikt', github_repo_name: 'new-repo', status: 'active' } as never,
+      ])
       vi.mocked(fetchNewDeployments).mockResolvedValue({
         deployments: [
           {
@@ -326,11 +329,49 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
 
       const result = await syncNewDeploymentsFromNais('team-a', 'prod-gcp', 'app-a', monitoredApp.id)
 
-      expect(getBaselineDeploymentForApp).toHaveBeenCalledWith(monitoredApp.id)
+      expect(getBaselineDeploymentForRepo).toHaveBeenCalledWith('navikt', 'new-repo')
       expect(createRepositoryAlert).toHaveBeenCalledTimes(expectedAlerts)
       expect(result.alertsCreated).toBe(expectedAlerts)
     },
   )
+
+  it('creates historical alert without baseline lookup when app has no active repository', async () => {
+    vi.mocked(getLatestDeploymentForApp).mockResolvedValue({ nais_deployment_id: 'deployment-0' } as never)
+    vi.mocked(getDeploymentByNaisId).mockResolvedValue(null)
+    vi.mocked(getRepositoriesByAppId).mockResolvedValue([])
+    vi.mocked(fetchApplicationDeployments).mockResolvedValue([
+      {
+        id: 'deployment-1',
+        createdAt: '2026-10-10T00:00:00Z',
+        environmentName: 'prod-gcp',
+        teamSlug: 'team-a',
+        triggerUrl: '',
+        repository: 'navikt/old-repo',
+        commitSha: 'abc123',
+        deployerUsername: null,
+        resources: { nodes: [] },
+      },
+    ])
+    vi.mocked(findRepositoryForApp).mockResolvedValue({
+      repository: { status: 'historical' },
+      effectiveOwner: 'navikt',
+      effectiveRepo: 'old-repo',
+      isRedirected: false,
+    } as never)
+    vi.mocked(createRepositoryAlert).mockResolvedValue(true)
+
+    const result = await syncNewDeploymentsFromNais('team-a', 'prod-gcp', 'app-a', monitoredApp.id)
+
+    expect(getBaselineDeploymentForRepo).not.toHaveBeenCalled()
+    expect(createRepositoryAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        alertType: 'historical_repository',
+        expectedGithubOwner: 'navikt',
+        expectedGithubRepoName: 'old-repo',
+      }),
+    )
+    expect(result.alertsCreated).toBe(1)
+  })
 
   it('does not complete initial history when replay processing an existing deployment fails', async () => {
     const error = new Error('repository persistence failed')

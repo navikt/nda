@@ -15,7 +15,7 @@ const {
   ensureRepositoryRowForGithubRepo,
   syncRepositoryDefaultBranch,
   syncDefaultBranchForApp,
-  getBaselineDeploymentForApp,
+  getBaselineDeploymentForRepo,
 } = vi.hoisted(() => ({
   getNaisApplyActivityEvents: vi.fn(),
   markNaisApplyActivitiesMaterialized: vi.fn(),
@@ -29,14 +29,14 @@ const {
   ensureRepositoryRowForGithubRepo: vi.fn(),
   syncRepositoryDefaultBranch: vi.fn(),
   syncDefaultBranchForApp: vi.fn(),
-  getBaselineDeploymentForApp: vi.fn(),
+  getBaselineDeploymentForRepo: vi.fn(),
 }))
 
 vi.mock('~/db/nais-apply-activity.server', () => ({
   getNaisApplyActivityEvents,
   markNaisApplyActivitiesMaterialized,
 }))
-vi.mock('~/db/deployments.server', () => ({ upsertNaisApplyDeployment, getBaselineDeploymentForApp }))
+vi.mock('~/db/deployments.server', () => ({ upsertNaisApplyDeployment, getBaselineDeploymentForRepo }))
 vi.mock('~/db/monitored-applications.server', () => ({ getMonitoredApplicationById }))
 vi.mock('~/db/application-repositories.server', () => ({
   getRepositoriesByAppId,
@@ -131,7 +131,7 @@ describe('materializeNaisApplyDeployments', () => {
     vi.mocked(syncRepositoryDefaultBranch).mockResolvedValue(true)
     vi.mocked(ensureRepositoryRowForGithubRepo).mockResolvedValue({} as never)
     vi.mocked(syncDefaultBranchForApp).mockResolvedValue(undefined)
-    vi.mocked(getBaselineDeploymentForApp).mockResolvedValue(null)
+    vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(null)
   })
 
   it('does not rediscover a repository rejected by an administrator', async () => {
@@ -299,7 +299,9 @@ describe('materializeNaisApplyDeployments', () => {
   })
 
   it('groups image updates by GitHub check run and uses its verified run head SHA', async () => {
-    vi.mocked(getRepositoriesByAppId).mockResolvedValueOnce([{ github_repo_id: '12345', status: 'active' } as never])
+    vi.mocked(getRepositoriesByAppId).mockResolvedValue([
+      { github_owner: 'navikt', github_repo_name: 'app-a', github_repo_id: '12345', status: 'active' } as never,
+    ])
     vi.mocked(getNaisApplyActivityEvents).mockResolvedValue([
       makeActivity('activity-1', 'registry/image:sha1', { createdAt: '2026-10-15T10:01:00.000Z' }),
       makeActivity('activity-2', 'registry/image:sha1', { createdAt: '2026-10-15T10:02:00.000Z' }),
@@ -348,9 +350,12 @@ describe('materializeNaisApplyDeployments', () => {
     'creates $expectedAlerts historical repository alerts when $description',
     async ({ baselineDate, expectedAlerts }) => {
       vi.mocked(getNaisApplyActivityEvents).mockResolvedValue([makeActivity('activity-1', 'registry/image:sha1')])
-      vi.mocked(getBaselineDeploymentForApp).mockResolvedValue(
+      vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(
         baselineDate ? ({ created_at: new Date(baselineDate) } as never) : null,
       )
+      vi.mocked(getRepositoriesByAppId).mockResolvedValue([
+        { github_owner: 'navikt', github_repo_name: 'new-app', github_repo_id: '99999', status: 'active' } as never,
+      ])
       vi.mocked(upsertNaisApplyRepository).mockResolvedValue({
         github_owner: 'navikt',
         github_repo_name: 'app-a',
@@ -362,10 +367,36 @@ describe('materializeNaisApplyDeployments', () => {
 
       await materializeNaisApplyDeployments(monitoredApp.id)
 
-      expect(getBaselineDeploymentForApp).toHaveBeenCalledWith(monitoredApp.id)
+      expect(getBaselineDeploymentForRepo).toHaveBeenCalledWith('navikt', 'new-app')
       expect(createRepositoryAlertForDeployment).toHaveBeenCalledTimes(expectedAlerts)
     },
   )
+
+  it('creates historical alert without baseline lookup when app has no active repository', async () => {
+    vi.mocked(getNaisApplyActivityEvents).mockResolvedValue([makeActivity('activity-1', 'registry/image:sha1')])
+    vi.mocked(getRepositoriesByAppId).mockResolvedValue([])
+    vi.mocked(upsertNaisApplyRepository).mockResolvedValue({
+      github_owner: 'navikt',
+      github_repo_name: 'app-a',
+      github_repo_id: '12345',
+      status: 'historical',
+      canonicalGithubOwner: 'navikt',
+      canonicalGithubRepoName: 'app-a',
+    } as never)
+
+    await materializeNaisApplyDeployments(monitoredApp.id)
+
+    expect(getBaselineDeploymentForRepo).not.toHaveBeenCalled()
+    expect(createRepositoryAlertForDeployment).toHaveBeenCalledExactlyOnceWith({
+      monitoredApplicationId: monitoredApp.id,
+      deploymentId: 100,
+      detectedGithubOwner: 'navikt',
+      detectedGithubRepoName: 'app-a',
+      expectedGithubOwner: undefined,
+      expectedGithubRepoName: undefined,
+      alertType: 'historical_repository',
+    })
+  })
 
   it('creates a pending repository link and alert for an unrecognized claimed repository', async () => {
     vi.mocked(getNaisApplyActivityEvents).mockResolvedValue([makeActivity('activity-1', 'registry/image:sha1')])

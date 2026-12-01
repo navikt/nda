@@ -8,7 +8,7 @@ import {
   type CreateDeploymentParams,
   createDeployment,
   type Deployment,
-  getBaselineDeploymentForApp,
+  getBaselineDeploymentForRepo,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
 } from '~/db/deployments.server'
@@ -197,7 +197,10 @@ async function syncDeploymentsFromNais(
     [],
   )
 
-  const baselineDate: Date | null = (await getBaselineDeploymentForApp(monitoredApp.id))?.created_at ?? null
+  const activeRepo = (await getRepositoriesByAppId(monitoredApp.id)).find((r) => r.status === 'active')
+  const baselineDate: Date | null = activeRepo
+    ? ((await getBaselineDeploymentForRepo(activeRepo.github_owner, activeRepo.github_repo_name))?.created_at ?? null)
+    : null
 
   logger.info(`📦 Processing ${naisDeployments.length} deployments from Nais`)
 
@@ -311,8 +314,6 @@ async function syncDeploymentsFromNais(
       if (alertCreated) alertsCreated++
     } else if (repoCheck.repository.status === 'historical' && !isDeploymentBeforeBaseline(deployment, baselineDate)) {
       logger.warn(`⚠️  Deployment from historical repository: ${detectedOwner}/${detectedRepoName}`)
-
-      const activeRepo = (await getRepositoriesByAppId(monitoredApp.id)).find((r) => r.status === 'active')
 
       const alertCreated = await createRepositoryAlert({
         monitoredApplicationId: monitoredApp.id,

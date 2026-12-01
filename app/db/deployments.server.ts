@@ -889,13 +889,14 @@ export async function getLatestDeploymentForApp(
   return result.rows[0] || null
 }
 
-export async function getBaselineDeploymentForApp(monitoredAppId: number): Promise<Deployment | null> {
+export async function getBaselineDeploymentForRepo(owner: string, repoName: string): Promise<Deployment | null> {
   const result = await pool.query(
     `SELECT * FROM deployments
-     WHERE monitored_app_id = $1 AND four_eyes_status = 'baseline'
+     WHERE detected_github_owner = $1 AND detected_github_repo_name = $2
+       AND four_eyes_status = 'baseline'
      ORDER BY created_at DESC
      LIMIT 1`,
-    [monitoredAppId],
+    [owner, repoName],
   )
   return result.rows[0] ?? null
 }
