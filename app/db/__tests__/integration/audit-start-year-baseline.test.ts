@@ -6,6 +6,7 @@ import {
   applyAuditStartYearChangeForApps,
 } from '../../audit-start-year-baseline.server'
 import { withTransaction } from '../../connection.server'
+import { getBaselineBoundaryForRepo } from '../../deployments.server'
 import {
   getEffectiveAuditStartYear,
   syncRepositoryDefaultBranch,
@@ -155,6 +156,42 @@ describe('applyAuditStartYearChange', () => {
     expect(await getStatus(firstInYear)).toBe('pending_baseline')
     expect(await getStatus(before)).toBe('approved_pr')
     expect(await getAuditStartYear(appId)).toBe(2026)
+  })
+
+  it('keeps a baseline boundary for the repository while the new baseline is pending approval', async () => {
+    const appId = await seedApp(pool, { teamSlug: 'team-bb', appName: 'app-bb', environment: 'prod' })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: appId,
+      githubOwner: 'navikt',
+      githubRepo: 'app-bb',
+      githubRepoId: '900102',
+    })
+    const oldBaseline = await seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team-bb',
+      environment: 'prod',
+      createdAt: new Date('2025-02-01T00:00:00Z'),
+      fourEyesStatus: 'baseline',
+      githubOwner: 'navikt',
+      githubRepo: 'app-bb',
+    })
+    const newFirst = await seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team-bb',
+      environment: 'prod',
+      createdAt: new Date('2026-02-01T00:00:00Z'),
+      fourEyesStatus: 'approved_pr',
+      githubOwner: 'navikt',
+      githubRepo: 'app-bb',
+    })
+
+    expect(await getBaselineBoundaryForRepo('navikt', 'app-bb')).toMatchObject({ id: oldBaseline })
+
+    await applyAuditStartYearChange(appId, 2026, 'Z990001')
+
+    expect(await getStatus(newFirst)).toBe('pending_baseline')
+    expect(await getBaselineBoundaryForRepo('navikt', 'app-bb')).toMatchObject({ id: newFirst })
+    expect(await getBaselineBoundaryForRepo('navikt', 'no-such-repo')).toBeNull()
   })
 
   it('does not promote a deployment with an unauthorized_repository or unauthorized_branch status to pending_baseline', async () => {

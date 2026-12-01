@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRepositoryAlertForDeployment } from '~/db/alerts.server'
 import { getRepositoriesByAppId, upsertNaisApplyRepository } from '~/db/application-repositories.server'
-import { type Deployment, getBaselineDeploymentForRepo, upsertNaisApplyDeployment } from '~/db/deployments.server'
+import { type Deployment, getBaselineBoundaryForRepo, upsertNaisApplyDeployment } from '~/db/deployments.server'
 import { getMonitoredApplicationById, type MonitoredApplication } from '~/db/monitored-applications.server'
 import { getNaisApplyActivityEvents, markNaisApplyActivitiesMaterialized } from '~/db/nais-apply-activity.server'
 import { ensureRepositoryRowForGithubRepo, syncRepositoryDefaultBranch } from '~/db/repositories.server'
@@ -202,7 +202,7 @@ export async function materializeNaisApplyDeployments(
     (repository) => repository.status === 'active',
   )
   const baselineDate: Date | null = activeRepository
-    ? ((await getBaselineDeploymentForRepo(activeRepository.github_owner, activeRepository.github_repo_name))
+    ? ((await getBaselineBoundaryForRepo(activeRepository.github_owner, activeRepository.github_repo_name))
         ?.created_at ?? null)
     : null
 

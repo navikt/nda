@@ -15,7 +15,7 @@ const {
   ensureRepositoryRowForGithubRepo,
   syncRepositoryDefaultBranch,
   syncDefaultBranchForApp,
-  getBaselineDeploymentForRepo,
+  getBaselineBoundaryForRepo,
 } = vi.hoisted(() => ({
   getNaisApplyActivityEvents: vi.fn(),
   markNaisApplyActivitiesMaterialized: vi.fn(),
@@ -29,14 +29,14 @@ const {
   ensureRepositoryRowForGithubRepo: vi.fn(),
   syncRepositoryDefaultBranch: vi.fn(),
   syncDefaultBranchForApp: vi.fn(),
-  getBaselineDeploymentForRepo: vi.fn(),
+  getBaselineBoundaryForRepo: vi.fn(),
 }))
 
 vi.mock('~/db/nais-apply-activity.server', () => ({
   getNaisApplyActivityEvents,
   markNaisApplyActivitiesMaterialized,
 }))
-vi.mock('~/db/deployments.server', () => ({ upsertNaisApplyDeployment, getBaselineDeploymentForRepo }))
+vi.mock('~/db/deployments.server', () => ({ upsertNaisApplyDeployment, getBaselineBoundaryForRepo }))
 vi.mock('~/db/monitored-applications.server', () => ({ getMonitoredApplicationById }))
 vi.mock('~/db/application-repositories.server', () => ({
   getRepositoriesByAppId,
@@ -131,7 +131,7 @@ describe('materializeNaisApplyDeployments', () => {
     vi.mocked(syncRepositoryDefaultBranch).mockResolvedValue(true)
     vi.mocked(ensureRepositoryRowForGithubRepo).mockResolvedValue({} as never)
     vi.mocked(syncDefaultBranchForApp).mockResolvedValue(undefined)
-    vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(null)
+    vi.mocked(getBaselineBoundaryForRepo).mockResolvedValue(null)
   })
 
   it('does not rediscover a repository rejected by an administrator', async () => {
@@ -350,7 +350,7 @@ describe('materializeNaisApplyDeployments', () => {
     'creates $expectedAlerts historical repository alerts when $description',
     async ({ baselineDate, expectedAlerts }) => {
       vi.mocked(getNaisApplyActivityEvents).mockResolvedValue([makeActivity('activity-1', 'registry/image:sha1')])
-      vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(
+      vi.mocked(getBaselineBoundaryForRepo).mockResolvedValue(
         baselineDate ? ({ created_at: new Date(baselineDate) } as never) : null,
       )
       vi.mocked(getRepositoriesByAppId).mockResolvedValue([
@@ -367,7 +367,7 @@ describe('materializeNaisApplyDeployments', () => {
 
       await materializeNaisApplyDeployments(monitoredApp.id)
 
-      expect(getBaselineDeploymentForRepo).toHaveBeenCalledWith('navikt', 'new-app')
+      expect(getBaselineBoundaryForRepo).toHaveBeenCalledWith('navikt', 'new-app')
       expect(createRepositoryAlertForDeployment).toHaveBeenCalledTimes(expectedAlerts)
     },
   )
@@ -386,7 +386,7 @@ describe('materializeNaisApplyDeployments', () => {
 
     await materializeNaisApplyDeployments(monitoredApp.id)
 
-    expect(getBaselineDeploymentForRepo).not.toHaveBeenCalled()
+    expect(getBaselineBoundaryForRepo).not.toHaveBeenCalled()
     expect(createRepositoryAlertForDeployment).toHaveBeenCalledExactlyOnceWith({
       monitoredApplicationId: monitoredApp.id,
       deploymentId: 100,

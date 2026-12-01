@@ -9,7 +9,7 @@ const {
   fetchNewDeployments,
   findRepositoryForApp,
   getCurrentJobId,
-  getBaselineDeploymentForRepo,
+  getBaselineBoundaryForRepo,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
   getMonitoredApplicationById,
@@ -33,7 +33,7 @@ const {
   fetchNewDeployments: vi.fn(),
   findRepositoryForApp: vi.fn(),
   getCurrentJobId: vi.fn(),
-  getBaselineDeploymentForRepo: vi.fn(),
+  getBaselineBoundaryForRepo: vi.fn(),
   getDeploymentByNaisId: vi.fn(),
   getLatestDeploymentForApp: vi.fn(),
   getMonitoredApplicationById: vi.fn(),
@@ -59,7 +59,7 @@ vi.mock('~/db/application-repositories.server', () => ({
 }))
 vi.mock('~/db/deployments.server', () => ({
   createDeployment,
-  getBaselineDeploymentForRepo,
+  getBaselineBoundaryForRepo,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
 }))
@@ -128,7 +128,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
     vi.mocked(markNaisApplyActivitySyncFailure).mockResolvedValue(undefined)
     vi.mocked(materializeNaisApplyDeployments).mockResolvedValue(0)
     vi.mocked(createDeployment).mockResolvedValue({ id: 77, created_at: new Date('2026-10-10T00:00:00Z') } as never)
-    vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(null)
+    vi.mocked(getBaselineBoundaryForRepo).mockResolvedValue(null)
     vi.mocked(getRepositoriesByAppId).mockResolvedValue([])
     vi.mocked(getCurrentJobId).mockReturnValue(42)
     vi.mocked(markInitialNaisHistorySynced).mockResolvedValue(true)
@@ -297,7 +297,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
     async ({ baselineDate, expectedAlerts }) => {
       vi.mocked(getLatestDeploymentForApp).mockResolvedValue({ nais_deployment_id: 'deployment-0' } as never)
       vi.mocked(getDeploymentByNaisId).mockResolvedValue(null)
-      vi.mocked(getBaselineDeploymentForRepo).mockResolvedValue(
+      vi.mocked(getBaselineBoundaryForRepo).mockResolvedValue(
         baselineDate ? ({ created_at: new Date(baselineDate) } as never) : null,
       )
       vi.mocked(getRepositoriesByAppId).mockResolvedValue([
@@ -329,7 +329,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
 
       const result = await syncNewDeploymentsFromNais('team-a', 'prod-gcp', 'app-a', monitoredApp.id)
 
-      expect(getBaselineDeploymentForRepo).toHaveBeenCalledWith('navikt', 'new-repo')
+      expect(getBaselineBoundaryForRepo).toHaveBeenCalledWith('navikt', 'new-repo')
       expect(createRepositoryAlert).toHaveBeenCalledTimes(expectedAlerts)
       expect(result.alertsCreated).toBe(expectedAlerts)
     },
@@ -362,7 +362,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
 
     const result = await syncNewDeploymentsFromNais('team-a', 'prod-gcp', 'app-a', monitoredApp.id)
 
-    expect(getBaselineDeploymentForRepo).not.toHaveBeenCalled()
+    expect(getBaselineBoundaryForRepo).not.toHaveBeenCalled()
     expect(createRepositoryAlert).toHaveBeenCalledWith(
       expect.objectContaining({
         alertType: 'historical_repository',

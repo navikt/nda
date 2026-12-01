@@ -8,7 +8,7 @@ import {
   type CreateDeploymentParams,
   createDeployment,
   type Deployment,
-  getBaselineDeploymentForRepo,
+  getBaselineBoundaryForRepo,
   getDeploymentByNaisId,
   getLatestDeploymentForApp,
 } from '~/db/deployments.server'
@@ -199,7 +199,7 @@ async function syncDeploymentsFromNais(
 
   const activeRepo = (await getRepositoriesByAppId(monitoredApp.id)).find((r) => r.status === 'active')
   const baselineDate: Date | null = activeRepo
-    ? ((await getBaselineDeploymentForRepo(activeRepo.github_owner, activeRepo.github_repo_name))?.created_at ?? null)
+    ? ((await getBaselineBoundaryForRepo(activeRepo.github_owner, activeRepo.github_repo_name))?.created_at ?? null)
     : null
 
   logger.info(`📦 Processing ${naisDeployments.length} deployments from Nais`)
