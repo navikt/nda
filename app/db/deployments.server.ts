@@ -894,7 +894,7 @@ export async function getBaselineBoundaryForRepo(owner: string, repoName: string
     `SELECT * FROM deployments
      WHERE detected_github_owner = $1 AND detected_github_repo_name = $2
        AND four_eyes_status IN ('baseline', 'pending_baseline')
-     ORDER BY created_at DESC, id DESC
+     ORDER BY created_at ASC, id ASC
      LIMIT 1`,
     [owner, repoName],
   )

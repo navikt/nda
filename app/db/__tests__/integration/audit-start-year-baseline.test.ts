@@ -194,6 +194,36 @@ describe('applyAuditStartYearChange', () => {
     expect(await getBaselineBoundaryForRepo('navikt', 'no-such-repo')).toBeNull()
   })
 
+  it('does not let a later pending_baseline marker advance an existing baseline boundary', async () => {
+    const appId = await seedApp(pool, { teamSlug: 'team-bc', appName: 'app-bc', environment: 'prod' })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: appId,
+      githubOwner: 'navikt',
+      githubRepo: 'app-bc',
+      githubRepoId: '900103',
+    })
+    const baseline = await seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team-bc',
+      environment: 'prod',
+      createdAt: new Date('2026-02-01T00:00:00Z'),
+      fourEyesStatus: 'baseline',
+      githubOwner: 'navikt',
+      githubRepo: 'app-bc',
+    })
+    await seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team-bc',
+      environment: 'prod',
+      createdAt: new Date('2026-10-01T00:00:00Z'),
+      fourEyesStatus: 'pending_baseline',
+      githubOwner: 'navikt',
+      githubRepo: 'app-bc',
+    })
+
+    expect(await getBaselineBoundaryForRepo('navikt', 'app-bc')).toMatchObject({ id: baseline })
+  })
+
   it('does not promote a deployment with an unauthorized_repository or unauthorized_branch status to pending_baseline', async () => {
     const appId = await seedApp(pool, {
       teamSlug: 'team-a2',
