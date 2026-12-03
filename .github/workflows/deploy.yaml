@@ -86,7 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: nais/docker-build-push@bfbdd06e303c63a7d697da6f391ffc6b81f60db2 # v0
+      - uses: nais/docker-build-push@3e42fae6ac1ea2bd479af6e343f711cc0a47f6ef # v0
         id: docker-push
         with:
           team: pensjon-revisjon
