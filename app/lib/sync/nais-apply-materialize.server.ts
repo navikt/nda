@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRepositoryAlertForDeployment } from '~/db/alerts.server'
 import { getRepositoriesByAppId, upsertNaisApplyRepository } from '~/db/application-repositories.server'
-import { upsertNaisApplyDeployment } from '~/db/deployments.server'
+import { type Deployment, getBaselineBoundaryForRepo, upsertNaisApplyDeployment } from '~/db/deployments.server'
 import { getMonitoredApplicationById, type MonitoredApplication } from '~/db/monitored-applications.server'
 import { getNaisApplyActivityEvents, markNaisApplyActivitiesMaterialized } from '~/db/nais-apply-activity.server'
 import { ensureRepositoryRowForGithubRepo, syncRepositoryDefaultBranch } from '~/db/repositories.server'
@@ -41,6 +41,13 @@ interface ApplyRepositoryLink {
   approved_by: string | null
   canonicalGithubOwner: string
   canonicalGithubRepoName: string
+}
+
+function isDeploymentBeforeBaseline(deployment: Deployment, baselineDate: Date | null): boolean {
+  if (!baselineDate) {
+    return false
+  }
+  return deployment.created_at < baselineDate
 }
 
 function hash(value: string): string {
@@ -191,6 +198,13 @@ export async function materializeNaisApplyDeployments(
   const events = await getNaisApplyActivityEvents(monitoredAppId, { fullHistory: options.fullHistory ?? false })
   const latestApp = await getMonitoredApplicationById(monitoredAppId)
   if (!latestApp) throw new Error(`Application not found in monitored applications: ${monitoredAppId}`)
+  const activeRepository = (await getRepositoriesByAppId(latestApp.id)).find(
+    (repository) => repository.status === 'active',
+  )
+  const baselineDate: Date | null = activeRepository?.github_repo_id
+    ? ((await getBaselineBoundaryForRepo(activeRepository.github_repo_id))?.created_at ?? null)
+    : null
+
   const eligibleEvents = events.filter((event) => {
     if (event.environmentName === latestApp.environment_name) return true
     logger.warn('Skipping Nais Apply activity without matching environment', {
@@ -317,10 +331,11 @@ export async function materializeNaisApplyDeployments(
         detectedGithubRepoName: claims.repo,
         alertType: 'pending_approval',
       })
-    } else if (repositoryLink?.status === 'historical' && claims) {
-      const activeRepository = (await getRepositoriesByAppId(latestApp.id)).find(
-        (repository) => repository.status === 'active',
-      )
+    } else if (
+      repositoryLink?.status === 'historical' &&
+      claims &&
+      !isDeploymentBeforeBaseline(deployment, baselineDate)
+    ) {
       await createRepositoryAlertForDeployment({
         monitoredApplicationId: latestApp.id,
         deploymentId: deployment.id,
