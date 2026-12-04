@@ -201,9 +201,8 @@ export async function materializeNaisApplyDeployments(
   const activeRepository = (await getRepositoriesByAppId(latestApp.id)).find(
     (repository) => repository.status === 'active',
   )
-  const baselineDate: Date | null = activeRepository
-    ? ((await getBaselineBoundaryForRepo(activeRepository.github_owner, activeRepository.github_repo_name))
-        ?.created_at ?? null)
+  const baselineDate: Date | null = activeRepository?.github_repo_id
+    ? ((await getBaselineBoundaryForRepo(activeRepository.github_repo_id))?.created_at ?? null)
     : null
 
   const eligibleEvents = events.filter((event) => {

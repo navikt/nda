@@ -7,6 +7,7 @@ import {
   ROOT_APPROVED_STATUSES_SQL,
 } from '~/lib/four-eyes-status'
 import type { WorkflowTriggerConfig } from '~/lib/github'
+import { LATEST_ACTIVE_REPOSITORY_LINK_SQL } from './application-repositories.server'
 import { baselineActionSql } from './baseline-action'
 import { pool } from './connection.server'
 import { repositoryDeploymentSql } from './repository-deployment-sql'
@@ -889,14 +890,26 @@ export async function getLatestDeploymentForApp(
   return result.rows[0] || null
 }
 
-export async function getBaselineBoundaryForRepo(owner: string, repoName: string): Promise<Deployment | null> {
+export async function getBaselineBoundaryForRepo(githubRepoId: string): Promise<Deployment | null> {
   const result = await pool.query(
-    `SELECT * FROM deployments
-     WHERE detected_github_owner = $1 AND detected_github_repo_name = $2
-       AND four_eyes_status IN ('baseline', 'pending_baseline')
-     ORDER BY created_at ASC, id ASC
+    `WITH repo AS (
+       SELECT id FROM repositories WHERE github_repo_id = $1
+     ),
+     current_apps AS (
+       SELECT ma.id
+       FROM (${LATEST_ACTIVE_REPOSITORY_LINK_SQL}) latest
+       JOIN monitored_applications ma ON ma.id = latest.monitored_app_id
+       WHERE ma.is_active = true AND latest.github_repo_id = $1
+     )
+     SELECT d.*
+     FROM deployments d
+     CROSS JOIN repo
+     WHERE d.monitored_app_id IN (SELECT id FROM current_apps)
+       AND ${repositoryDeploymentSql('repo.id')}
+       AND d.four_eyes_status IN ('baseline', 'pending_baseline')
+     ORDER BY d.created_at ASC, d.id ASC
      LIMIT 1`,
-    [owner, repoName],
+    [githubRepoId],
   )
   return result.rows[0] ?? null
 }

@@ -198,8 +198,8 @@ async function syncDeploymentsFromNais(
   )
 
   const activeRepo = (await getRepositoriesByAppId(monitoredApp.id)).find((r) => r.status === 'active')
-  const baselineDate: Date | null = activeRepo
-    ? ((await getBaselineBoundaryForRepo(activeRepo.github_owner, activeRepo.github_repo_name))?.created_at ?? null)
+  const baselineDate: Date | null = activeRepo?.github_repo_id
+    ? ((await getBaselineBoundaryForRepo(activeRepo.github_repo_id))?.created_at ?? null)
     : null
 
   logger.info(`📦 Processing ${naisDeployments.length} deployments from Nais`)

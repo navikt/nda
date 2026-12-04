@@ -301,7 +301,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
         baselineDate ? ({ created_at: new Date(baselineDate) } as never) : null,
       )
       vi.mocked(getRepositoriesByAppId).mockResolvedValue([
-        { github_owner: 'navikt', github_repo_name: 'new-repo', status: 'active' } as never,
+        { github_owner: 'navikt', github_repo_name: 'new-repo', github_repo_id: '77777', status: 'active' } as never,
       ])
       vi.mocked(fetchNewDeployments).mockResolvedValue({
         deployments: [
@@ -329,7 +329,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
 
       const result = await syncNewDeploymentsFromNais('team-a', 'prod-gcp', 'app-a', monitoredApp.id)
 
-      expect(getBaselineBoundaryForRepo).toHaveBeenCalledWith('navikt', 'new-repo')
+      expect(getBaselineBoundaryForRepo).toHaveBeenCalledWith('77777')
       expect(createRepositoryAlert).toHaveBeenCalledTimes(expectedAlerts)
       expect(result.alertsCreated).toBe(expectedAlerts)
     },

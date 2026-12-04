@@ -367,7 +367,7 @@ describe('materializeNaisApplyDeployments', () => {
 
       await materializeNaisApplyDeployments(monitoredApp.id)
 
-      expect(getBaselineBoundaryForRepo).toHaveBeenCalledWith('navikt', 'new-app')
+      expect(getBaselineBoundaryForRepo).toHaveBeenCalledWith('99999')
       expect(createRepositoryAlertForDeployment).toHaveBeenCalledTimes(expectedAlerts)
     },
   )
