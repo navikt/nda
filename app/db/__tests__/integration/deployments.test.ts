@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
+  getBaselineBoundaryForRepo,
   getDeploymentById,
   getDeploymentsNeedingDeployNotify,
   getDeploymentsPaginated,
@@ -932,5 +933,127 @@ describe('getDeploymentById backfills checks_ref for legacy data', () => {
     const { getDeploymentById } = await import('~/db/deployments.server')
     const result = await getDeploymentById(depId)
     expect(result?.github_pr_data?.checks_ref).toBe('merge_commit')
+  })
+})
+
+describe('getBaselineBoundaryForRepo', () => {
+  async function seedBaseline(appId: number, team: string, repo: string, at: string) {
+    return seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: team,
+      environment: 'prod',
+      createdAt: new Date(at),
+      fourEyesStatus: 'baseline',
+      githubOwner: 'navikt',
+      githubRepo: repo,
+    })
+  }
+
+  it('does not let a later pending_baseline marker advance an existing baseline boundary', async () => {
+    await seedRepository(pool, { githubRepoId: '900103', githubOwner: 'navikt', githubRepoName: 'app-bc' })
+    const appId = await seedApp(pool, { teamSlug: 'team-bc', appName: 'app-bc', environment: 'prod' })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: appId,
+      githubOwner: 'navikt',
+      githubRepo: 'app-bc',
+      githubRepoId: '900103',
+    })
+    const baseline = await seedBaseline(appId, 'team-bc', 'app-bc', '2026-02-01T00:00:00Z')
+    await seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team-bc',
+      environment: 'prod',
+      createdAt: new Date('2026-10-01T00:00:00Z'),
+      fourEyesStatus: 'pending_baseline',
+      githubOwner: 'navikt',
+      githubRepo: 'app-bc',
+    })
+
+    expect(await getBaselineBoundaryForRepo('900103')).toMatchObject({ id: baseline })
+  })
+
+  it('ignores baseline markers from inactive apps', async () => {
+    await seedRepository(pool, { githubRepoId: '900201', githubOwner: 'navikt', githubRepoName: 'repo-s1' })
+    const active = await seedApp(pool, { teamSlug: 'team-s1', appName: 'active', environment: 'prod' })
+    const inactive = await seedApp(pool, {
+      teamSlug: 'team-s1',
+      appName: 'inactive',
+      environment: 'prod',
+      isActive: false,
+    })
+    for (const id of [active, inactive]) {
+      await seedApplicationRepository(pool, {
+        monitoredAppId: id,
+        githubOwner: 'navikt',
+        githubRepo: 'repo-s1',
+        githubRepoId: '900201',
+      })
+    }
+    await seedBaseline(inactive, 'team-s1', 'repo-s1', '2025-02-01T00:00:00Z')
+    const current = await seedBaseline(active, 'team-s1', 'repo-s1', '2026-02-01T00:00:00Z')
+
+    expect(await getBaselineBoundaryForRepo('900201')).toMatchObject({ id: current })
+  })
+
+  it('ignores baseline markers from apps that moved to another repository', async () => {
+    await seedRepository(pool, { githubRepoId: '900202', githubOwner: 'navikt', githubRepoName: 'repo-s2' })
+    await seedRepository(pool, { githubRepoId: '900203', githubOwner: 'navikt', githubRepoName: 'repo-s2-new' })
+    const active = await seedApp(pool, { teamSlug: 'team-s2', appName: 'active', environment: 'prod' })
+    const moved = await seedApp(pool, { teamSlug: 'team-s2', appName: 'moved', environment: 'prod' })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: active,
+      githubOwner: 'navikt',
+      githubRepo: 'repo-s2',
+      githubRepoId: '900202',
+    })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: moved,
+      githubOwner: 'navikt',
+      githubRepo: 'repo-s2',
+      githubRepoId: '900202',
+      status: 'historical',
+    })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: moved,
+      githubOwner: 'navikt',
+      githubRepo: 'repo-s2-new',
+      githubRepoId: '900203',
+    })
+    await seedBaseline(moved, 'team-s2', 'repo-s2', '2025-02-01T00:00:00Z')
+    const current = await seedBaseline(active, 'team-s2', 'repo-s2', '2026-02-01T00:00:00Z')
+
+    expect(await getBaselineBoundaryForRepo('900202')).toMatchObject({ id: current })
+  })
+
+  it('keeps sibling app baselines and finds baselines stored under a previous repository name', async () => {
+    await seedRepository(pool, { githubRepoId: '900204', githubOwner: 'navikt', githubRepoName: 'repo-s3-renamed' })
+    const a = await seedApp(pool, { teamSlug: 'team-s3', appName: 'a', environment: 'prod' })
+    const b = await seedApp(pool, { teamSlug: 'team-s3', appName: 'b', environment: 'prod' })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: a,
+      githubOwner: 'navikt',
+      githubRepo: 'repo-s3-renamed',
+      githubRepoId: '900204',
+    })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: b,
+      githubOwner: 'navikt',
+      githubRepo: 'repo-s3-renamed',
+      githubRepoId: '900204',
+    })
+    await seedApplicationRepository(pool, {
+      monitoredAppId: a,
+      githubOwner: 'navikt',
+      githubRepo: 'repo-s3-old',
+      githubRepoId: '900204',
+      status: 'historical',
+    })
+    const old = await seedBaseline(a, 'team-s3', 'repo-s3-old', '2026-03-01T00:00:00Z')
+    const sibling = await seedBaseline(b, 'team-s3', 'repo-s3-renamed', '2026-05-01T00:00:00Z')
+
+    expect(await getBaselineBoundaryForRepo('900204')).toMatchObject({ id: old })
+
+    await pool.query('DELETE FROM deployments WHERE id = $1', [old])
+    expect(await getBaselineBoundaryForRepo('900204')).toMatchObject({ id: sibling })
   })
 })
