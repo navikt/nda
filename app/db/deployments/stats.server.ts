@@ -2,7 +2,7 @@ import { APPROVED_STATUSES, PENDING_STATUSES, REVERIFIABLE_STATUSES } from '~/li
 import { pendingBaselineAutoVerifyEligibleSql } from '../application-repositories.server'
 import { baselineActionSql } from '../baseline-action'
 import { pool } from '../connection.server'
-import { lowerUsernames, userDeploymentMatchAnySql } from '../user-deployment-match'
+import { lowerUsernames, userDeploymentFollowUpMatchAnySql, userDeploymentMatchAnySql } from '../user-deployment-match'
 
 export interface AppDeploymentStats {
   total: number
@@ -19,6 +19,7 @@ export interface AppDeploymentStats {
 interface StatsOptions {
   startDate?: Date
   endDate?: Date
+  includeCoauthorFollowUp?: boolean
 }
 
 export async function getAppDeploymentStats(
@@ -130,6 +131,10 @@ export async function getAppDeploymentStatsBatch(
 
   const hasDeployerFilter = deployerUsernames !== undefined
   const deployerFilterClause = hasDeployerFilter ? ` AND ${userDeploymentMatchAnySql(paramIndex, 'deployments')}` : ''
+  const followUpFilterClause =
+    hasDeployerFilter && options?.includeCoauthorFollowUp
+      ? ` AND ${userDeploymentFollowUpMatchAnySql(paramIndex, 'deployments')}`
+      : deployerFilterClause
   if (hasDeployerFilter) {
     baseParams.push(lowerUsernames(deployerUsernames))
     paramIndex++
@@ -139,7 +144,7 @@ export async function getAppDeploymentStatsBatch(
     pool.query(
       `SELECT 
       monitored_app_id,
-      COUNT(*) FILTER (WHERE TRUE${deployerFilterClause}) as total,
+      COUNT(*) FILTER (WHERE TRUE${followUpFilterClause}) as total,
       COUNT(*) FILTER (WHERE COALESCE(four_eyes_status, 'unknown') = ANY($2::text[])${deployerFilterClause}) as with_four_eyes,
       COUNT(*) FILTER (WHERE COALESCE(four_eyes_status, 'unknown') = ANY($3::text[])${deployerFilterClause}) as pending_verification,
       COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM deployment_goal_links dgl WHERE dgl.deployment_id = deployments.id AND dgl.is_active = true AND (dgl.objective_id IS NOT NULL OR dgl.key_result_id IS NOT NULL))${deployerFilterClause}) as missing_goal_links,

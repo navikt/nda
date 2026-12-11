@@ -403,6 +403,7 @@ export interface VerificationInput {
   deploymentId: number
   commitSha: string
   repository: string
+  githubRepoId?: string | null
   environmentName: string
   baseBranch: string
 
@@ -517,7 +518,13 @@ interface VerificationComparisonRange {
   headSha: string
 }
 
+export type CommitCoauthorLookup = {
+  githubRepoId: string
+  repository: string
+} & ({ shas: string[] } | { comparisonRange: VerificationComparisonRange })
+
 export interface StoredVerificationResult extends VerificationResult {
+  coauthorLookup?: CommitCoauthorLookup
   siblingSource?: {
     deploymentId: number
     monitoredAppId: number | null

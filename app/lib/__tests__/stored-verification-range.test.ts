@@ -76,6 +76,21 @@ it('preserves identical base and head for same-SHA comparisons', async () => {
   expect(mockSaveVerificationRun.mock.calls[0][1].result.comparisonRange).toEqual({ baseSha, headSha: baseSha })
 })
 
+it('persists coauthor lookup evidence before updating an unapproved deployment', async () => {
+  const coauthorLookup = { repository: 'navikt/example', githubRepoId: '12', shas: [baseSha] }
+  await storeVerificationResult(3, result, snapshotIds, { commitSha: baseSha, previousDeployment }, undefined, {
+    repository: coauthorLookup.repository,
+    commitsBetween: [],
+    coauthorLookup,
+  })
+
+  expect(mockSaveVerificationRun.mock.calls[0][1].result).toMatchObject({
+    coauthorLookup,
+    comparisonCommitHeadSha: baseSha,
+  })
+  expect(mockSaveVerificationRun).toHaveBeenCalledBefore(mockQuery)
+})
+
 it.each([1, 2])('records diagnostic sibling source only for a different app (source app %i)', async (sourceApp) => {
   await storeVerificationResult(3, result, snapshotIds, {
     commitSha: headSha,

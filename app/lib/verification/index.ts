@@ -10,7 +10,9 @@ import {
 import { effectiveAuditStartYearSql, effectiveDefaultBranchSql } from '~/db/repository-settings-sql'
 import { getCompareSnapshotForCommit, getPreviousDeploymentForDiff } from '~/db/verification-diff.server'
 import { isProtectedStatus } from '~/lib/four-eyes-status'
+import { isFullCommitSha } from '~/lib/git-constants'
 import { getMergedPullRequestsInWindow } from '~/lib/github'
+import { getCommitCoauthorLookup } from '~/lib/github/commit-coauthors.server'
 import { getRepositoryIdentityById } from '~/lib/github/git.server'
 import { logger } from '~/lib/logger.server'
 import { analyzeMergedPrWindow } from './debug-merged-prs'
@@ -22,7 +24,13 @@ import {
   getPrDataForDiff,
 } from './fetch-data.server'
 import { storeVerificationResult, updateDeploymentVerification } from './store-data.server'
-import type { CompareData, RepositoryStatus, VerificationInput, VerificationResult } from './types'
+import type {
+  CommitCoauthorLookup,
+  CompareData,
+  RepositoryStatus,
+  VerificationInput,
+  VerificationResult,
+} from './types'
 import { verifyDeployment } from './verify'
 
 export { fetchVerificationDataForRepository } from './fetch-data/bulk-fetch.server'
@@ -77,6 +85,7 @@ interface RunVerificationOptions {
   monitoredAppId: number
   forceRefresh?: boolean
   triggerUrl?: string | null
+  trackCoauthors?: boolean
 }
 
 export async function runVerification(
@@ -117,9 +126,24 @@ export async function runVerification(
     commitSnapshotIds: [], // Would be populated by fetch-data
   }
 
+  let coauthorLookup: CommitCoauthorLookup | undefined
+  if (options.trackCoauthors && result.status !== 'error' && !input.previousDeploymentLookupFailed) {
+    const comparisonIsTruncated =
+      input.compareSummary && input.compareSummary.totalCommits > input.commitsBetween.length
+    if (!input.compareFailed && !comparisonIsTruncated) {
+      coauthorLookup = getCommitCoauthorLookup(input)
+    } else {
+      const { githubRepoId, repository, commitSha: headSha, previousDeployment } = input
+      const baseSha = previousDeployment?.commitSha
+      if (githubRepoId && baseSha && isFullCommitSha(baseSha) && isFullCommitSha(headSha)) {
+        coauthorLookup = { githubRepoId, repository, comparisonRange: { baseSha, headSha } }
+      }
+    }
+  }
   const { verificationRunId } = await storeVerificationResult(deploymentId, result, snapshotIds, input, undefined, {
     repository: input.repository,
     commitsBetween: input.commitsBetween,
+    coauthorLookup,
   })
 
   const propagated = await propagateVerificationToSiblings(

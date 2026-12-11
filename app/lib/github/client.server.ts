@@ -19,6 +19,8 @@ let lastGitHubRateLimitBlockedUntil: number | null = null
 export const GITHUB_RATE_LIMIT_SAFETY_BUFFER = 200
 
 function updateGitHubRateLimitStatus(headers: Record<string, unknown>): void {
+  if (headers['x-ratelimit-resource'] === 'graphql') return
+
   const remainingHeader = headers['x-ratelimit-remaining']
   const limitHeader = headers['x-ratelimit-limit']
   const resetHeader = headers['x-ratelimit-reset']
@@ -66,13 +68,23 @@ export function getGitHubRateLimitError(error: unknown): { remaining: number } |
   const message = [errorRecord.message, responseData?.message]
     .filter((value): value is string => typeof value === 'string')
     .join(' ')
+  const secondaryRateLimit = /secondary rate limit/i.test(message)
   const rateLimited =
     status === 429 ||
     remaining === 0 ||
     retryAfter !== undefined ||
-    /api rate limit exceeded|secondary rate limit/i.test(message)
+    secondaryRateLimit ||
+    /api rate limit exceeded/i.test(message)
 
   if (!rateLimited) return null
+  if (
+    headers?.['x-ratelimit-resource'] === 'graphql' &&
+    remaining === 0 &&
+    !secondaryRateLimit &&
+    retryAfter === undefined
+  ) {
+    return { remaining }
+  }
   const retryAfterSeconds = typeof retryAfter === 'string' ? Number.parseInt(retryAfter, 10) : NaN
   const retryAfterDate = typeof retryAfter === 'string' ? Date.parse(retryAfter) : NaN
   lastGitHubRateLimitBlockedUntil = Number.isFinite(retryAfterSeconds)

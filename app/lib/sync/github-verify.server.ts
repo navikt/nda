@@ -22,6 +22,7 @@ import { getRepositoryIdentityById, parseWorkflowRunUrl, type WorkflowTriggerCon
 import { getCurrentJobId, logger } from '~/lib/logger.server'
 import { refreshCommitChecksOnly, runVerification } from '~/lib/verification'
 import { runSiblingVerification, siblingDeferUntil } from '~/lib/verification/sibling-retry.server'
+import { syncDeploymentCoauthors } from './commit-coauthor-sync.server'
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from './goal-keyword-sync.server'
 
 const RATE_LIMIT_SAFETY_BUFFER = 200
@@ -263,6 +264,7 @@ export async function verifyDeploymentsFourEyes(
         deployment.trigger_url,
         deployment.default_branch,
         deployment.monitored_app_id,
+        deployment.commit_coauthor_usernames != null,
       )
 
       if (success) {
@@ -362,6 +364,11 @@ export async function verifyDeploymentsFourEyes(
       durationMs: Date.now() - siblingStartedAt,
     })
     verified += siblingStats.applied + siblingStats.unchanged
+    try {
+      await syncDeploymentCoauthors(filters.monitored_app_id)
+    } catch (error) {
+      logger.warn('Could not sync deployment coauthors', { monitoredAppId: filters.monitored_app_id, error })
+    }
   }
 
   const remaining = Math.max(0, filtered.length - processedCount)
@@ -390,6 +397,7 @@ async function verifySingleDeployment(
   triggerUrl?: string | null,
   baseBranch: string = 'main',
   monitoredAppId?: number,
+  trackCoauthors = false,
 ): Promise<boolean> {
   if (!monitoredAppId) {
     logger.warn(`⚠️  verifySingleDeployment requires monitoredAppId`)
@@ -404,6 +412,7 @@ async function verifySingleDeployment(
       baseBranch,
       monitoredAppId,
       triggerUrl,
+      ...(trackCoauthors ? { trackCoauthors } : {}),
     })
 
     return result.status !== 'error'

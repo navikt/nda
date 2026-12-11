@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS deployments (
   slack_notifications_suppressed_at TIMESTAMP WITH TIME ZONE,
   created_at TIMESTAMP WITH TIME ZONE NOT NULL,
   deployer_username VARCHAR(255), -- Nullable: not always provided by Nais API
+  commit_coauthor_usernames TEXT[] DEFAULT '{}'::text[],
+  commit_coauthors_checked_at TIMESTAMPTZ,
+  commit_coauthor_attempts INTEGER NOT NULL DEFAULT 0,
   commit_sha VARCHAR(40), -- Nullable: not always provided by Nais API
   trigger_url TEXT,
   

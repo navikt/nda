@@ -56,6 +56,7 @@ vi.mock('~/lib/sync/goal-keyword-sync.server', () => ({
 vi.mock('~/lib/github', () => ({
   getGitHubRateLimitRemaining: vi.fn(() => null),
 }))
+vi.mock('~/lib/sync/commit-coauthor-sync.server', () => ({ syncDeploymentCoauthors: vi.fn() }))
 
 import { getAllDeployments, getDeploymentById, updateDeploymentFourEyes } from '~/db/deployments.server'
 import {
@@ -67,6 +68,7 @@ import {
 import { isAppBlockedByRunningJob } from '~/db/sync-jobs.server'
 import { getGitHubRateLimitRemaining } from '~/lib/github'
 import { getCurrentJobId, logger } from '~/lib/logger.server'
+import { syncDeploymentCoauthors } from '~/lib/sync/commit-coauthor-sync.server'
 import { reverifyPendingChecks, verifyDeploymentsFourEyes } from '~/lib/sync/github-verify.server'
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from '~/lib/sync/goal-keyword-sync.server'
 import { runVerification } from '~/lib/verification'
@@ -240,6 +242,24 @@ describe('verifyDeploymentsFourEyes', () => {
 
     expect(mockRunVerification).toHaveBeenCalledTimes(2)
     expect(result.verified).toBe(2)
+  })
+
+  it('tracks coauthors only for new deployments and processes lookups in ordinary sync', async () => {
+    mockGetAll.mockResolvedValue([
+      makeDeployment({ id: 1, commit_coauthor_usernames: [] }),
+      makeDeployment({ id: 2, commit_coauthor_usernames: null }),
+    ])
+    mockRateLimitRemaining.mockReturnValue(null)
+    mockIsAppBlockedByRunningJob.mockResolvedValue(false)
+    mockGetById.mockResolvedValue(null)
+    mockRunVerification.mockResolvedValue({ status: 'unverified_commits' })
+
+    const run = verifyDeploymentsFourEyes({ monitored_app_id: 10 })
+    await vi.runAllTimersAsync()
+    expect(await run).toMatchObject({ verified: 2, failed: 0 })
+    expect(mockRunVerification).toHaveBeenNthCalledWith(1, 1, expect.objectContaining({ trackCoauthors: true }))
+    expect(mockRunVerification.mock.calls[1][1]).not.toHaveProperty('trackCoauthors')
+    expect(syncDeploymentCoauthors).toHaveBeenCalledExactlyOnceWith(10)
   })
 
   it('skips deployments whose app or repository has a running reverify/refresh job', async () => {

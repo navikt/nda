@@ -96,7 +96,9 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   const statsByApp =
     matchingApps.length > 0
-      ? await getAppDeploymentStatsBatch(matchingAppsWithAuditStartYear, scope.deployerUsernames)
+      ? await getAppDeploymentStatsBatch(matchingAppsWithAuditStartYear, scope.deployerUsernames, {
+          includeCoauthorFollowUp: true,
+        })
       : new Map()
 
   const missingGoalsByKey = new Map<string, number>()

@@ -79,8 +79,8 @@ import {
   findPrForCommit,
   getPrDataForDiff,
 } from '~/lib/verification/fetch-data.server'
-import { reverifyDeployment } from '~/lib/verification/index'
-import { updateDeploymentVerification } from '~/lib/verification/store-data.server'
+import { reverifyDeployment, runVerification } from '~/lib/verification/index'
+import { storeVerificationResult, updateDeploymentVerification } from '~/lib/verification/store-data.server'
 import { verifyDeployment } from '~/lib/verification/verify'
 
 const mockPoolQuery = pool.query as Mock
@@ -96,6 +96,95 @@ const mockGetPrDataForDiff = getPrDataForDiff as Mock
 const mockBuildCommitsBetween = buildCommitsBetweenFromCache as Mock
 const mockVerifyDeployment = verifyDeployment as Mock
 const mockUpdateDeploymentVerification = updateDeploymentVerification as Mock
+
+describe('runVerification coauthor lookup', () => {
+  const options = {
+    repository: 'navikt/repo',
+    commitSha: 'a'.repeat(40),
+    environmentName: 'prod-gcp',
+    baseBranch: 'main',
+    monitoredAppId: 99,
+    trackCoauthors: true,
+  }
+  const input = {
+    repository: options.repository,
+    commitSha: options.commitSha,
+    githubRepoId: '123',
+    commitsBetween: [],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(storeVerificationResult).mockResolvedValue({ verificationRunId: 42 })
+  })
+
+  it.each([
+    { status: 'error' },
+    { status: 'unauthorized_branch', compareFailed: true },
+    { status: 'unauthorized_branch', previousDeploymentLookupFailed: true },
+  ])('does not store incomplete coauthor lookup evidence: %j', async ({ status, ...flags }) => {
+    mockFetchVerificationData.mockResolvedValueOnce({ ...input, ...flags })
+    mockVerifyDeployment.mockReturnValueOnce({ status, unverifiedCommits: [] })
+
+    await runVerification(10, options)
+
+    expect(vi.mocked(storeVerificationResult).mock.lastCall?.[5]?.coauthorLookup).toBeUndefined()
+  })
+
+  it.each([
+    ['unauthorized_branch', { compareFailed: true }],
+    ['unauthorized_repository', { compareFailed: true }],
+    ['unverified_commits', { compareSummary: { totalCommits: 2 }, commitsBetween: [{ sha: input.commitSha }] }],
+  ])('stores the comparison range for %s when commits are missing', async (status, evidence) => {
+    const baseSha = 'b'.repeat(40)
+    mockFetchVerificationData.mockResolvedValueOnce({
+      ...input,
+      ...evidence,
+      previousDeployment: { id: 9, commitSha: baseSha },
+    })
+    mockVerifyDeployment.mockReturnValueOnce({ status, unverifiedCommits: [] })
+
+    await expect(runVerification(10, options)).resolves.toMatchObject({ status })
+
+    expect(vi.mocked(storeVerificationResult).mock.lastCall?.[5]?.coauthorLookup).toEqual({
+      githubRepoId: input.githubRepoId,
+      repository: input.repository,
+      comparisonRange: { baseSha, headSha: input.commitSha },
+    })
+  })
+
+  it('stores the lookup after a failed comparison recovers with an intermediate coauthored commit', async () => {
+    const intermediateSha = 'b'.repeat(40)
+    mockFetchVerificationData.mockResolvedValueOnce({ ...input, compareFailed: true }).mockResolvedValueOnce({
+      ...input,
+      commitsBetween: [
+        { sha: intermediateSha, message: 'Endring\n\nCo-authored-by: Glad Fjord <glad-fjord@example.test>' },
+        { sha: options.commitSha, message: 'Siste endring' },
+      ],
+    })
+    mockVerifyDeployment
+      .mockReturnValueOnce({ status: 'error', unverifiedCommits: [] })
+      .mockReturnValueOnce({ status: 'unverified_commits', unverifiedCommits: [] })
+
+    await runVerification(10, options)
+    await runVerification(10, options)
+
+    const calls = vi.mocked(storeVerificationResult).mock.calls
+    expect(calls[0][5]?.coauthorLookup).toBeUndefined()
+    expect(calls[1][5]?.coauthorLookup).toMatchObject({ shas: [intermediateSha] })
+  })
+
+  it('still tracks the deployed SHA when verification finds no diff but the PR is unapproved', async () => {
+    mockFetchVerificationData.mockResolvedValueOnce({ ...input, compareSummary: { noDiffDetected: true } })
+    mockVerifyDeployment.mockReturnValueOnce({ status: 'unverified_commits', unverifiedCommits: [] })
+
+    await runVerification(10, options)
+
+    expect(vi.mocked(storeVerificationResult).mock.lastCall?.[5]?.coauthorLookup).toMatchObject({
+      shas: [options.commitSha],
+    })
+  })
+})
 
 describe('reverifyDeployment cache base validation', () => {
   beforeEach(() => {

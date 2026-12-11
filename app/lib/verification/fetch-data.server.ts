@@ -266,6 +266,7 @@ export async function fetchVerificationData(
     deploymentId,
     commitSha,
     repository: `${owner}/${repo}`,
+    githubRepoId,
     environmentName,
     baseBranch,
     repositoryStatus,
