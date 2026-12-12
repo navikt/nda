@@ -6,7 +6,12 @@ import type { DeploymentWithApp } from '../deployments.server'
 import { getDevTeamApplications } from '../dev-teams.server'
 import { effectiveAuditStartYearSql } from '../repository-settings-sql'
 import { getMembersGithubUsernamesForDevTeamRoles } from '../role-assignments.server'
-import { lowerUsernames, userDeploymentMatchAnySql, userDeploymentMatchSql } from '../user-deployment-match'
+import {
+  lowerUsernames,
+  userDeploymentFollowUpMatchAnySql,
+  userDeploymentMatchAnySql,
+  userDeploymentMatchSql,
+} from '../user-deployment-match'
 
 export interface AppWithIssues {
   app_name: string
@@ -93,6 +98,7 @@ export async function getDevTeamAppsWithIssues(
 
   const hasDeployerFilter = deployerUsernames !== undefined
   const deployerFilterClause = hasDeployerFilter ? ` AND ${userDeploymentMatchAnySql(6, 'd')}` : ''
+  const followUpFilterClause = hasDeployerFilter ? ` AND ${userDeploymentFollowUpMatchAnySql(6)}` : ''
   const params: unknown[] = [APPROVED_STATUSES, PENDING_STATUSES, naisTeamSlugs, ids, NON_BRACKET_BOT_USERNAMES]
   if (hasDeployerFilter) params.push(lowerUsernames(deployerUsernames))
 
@@ -116,7 +122,7 @@ export async function getDevTeamAppsWithIssues(
     FROM monitored_applications ma
     LEFT JOIN LATERAL (
       SELECT 
-        SUM(CASE WHEN true${deployerFilterClause} THEN 1 ELSE 0 END) as total_count,
+        SUM(CASE WHEN true${followUpFilterClause} THEN 1 ELSE 0 END) as total_count,
         SUM(CASE WHEN COALESCE(d.four_eyes_status, 'unknown') = ANY($1)${deployerFilterClause} THEN 1 ELSE 0 END) as with_four_eyes,
         SUM(CASE WHEN COALESCE(d.four_eyes_status, 'unknown') = ANY($2)${deployerFilterClause} THEN 1 ELSE 0 END) as pending_verification,
         SUM(CASE WHEN NOT EXISTS (SELECT 1 FROM deployment_goal_links dgl WHERE dgl.deployment_id = d.id AND dgl.is_active = true AND (dgl.objective_id IS NOT NULL OR dgl.key_result_id IS NOT NULL))${deployerFilterClause} THEN 1 ELSE 0 END) as missing_goal_links,

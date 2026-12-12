@@ -3,14 +3,14 @@ import { AUDIT_START_YEAR_FILTER } from './audit-start-year'
 import { pool } from './connection.server'
 import type { DeploymentWithApp } from './deployments.server'
 import { TITLE_COALESCE_SQL } from './deployments.server'
-import { userDeploymentMatchSql } from './user-deployment-match'
+import { userDeploymentFollowUpMatchSql } from './user-deployment-match'
 
 export async function getDeploymentCountByDeployer(deployerUsername: string): Promise<number> {
   const result = await pool.query(
     `SELECT COUNT(*) as count
      FROM deployments d
      JOIN monitored_applications ma ON d.monitored_app_id = ma.id
-     WHERE ${userDeploymentMatchSql(1)}
+     WHERE ${userDeploymentFollowUpMatchSql(1)}
        AND ${AUDIT_START_YEAR_FILTER}`,
     [deployerUsername],
   )
@@ -30,7 +30,7 @@ export async function getDeployerMonthlyStats(
   startDate?: Date | null,
   endDate?: Date | null,
 ): Promise<DeployerMonthlyStats[]> {
-  let whereSql = `WHERE ${userDeploymentMatchSql(1)}
+  let whereSql = `WHERE ${userDeploymentFollowUpMatchSql(1)}
     AND ${AUDIT_START_YEAR_FILTER}`
   const params: (string | Date)[] = [deployerUsername]
   let paramIndex = 2
@@ -104,7 +104,7 @@ export async function getDeployerDeploymentsPaginated(
 ): Promise<PaginatedDeployerDeployments> {
   const offset = (page - 1) * perPage
 
-  let whereSql = `WHERE ${userDeploymentMatchSql(1)}
+  let whereSql = `WHERE ${userDeploymentFollowUpMatchSql(1)}
     AND ${AUDIT_START_YEAR_FILTER}`
   const countParams: (string | Date | number)[] = [deployerUsername]
   let paramIndex = 2
@@ -193,7 +193,7 @@ export async function getDeployerApps(deployerUsername: string): Promise<string[
     `SELECT DISTINCT ma.app_name
      FROM deployments d
      JOIN monitored_applications ma ON d.monitored_app_id = ma.id
-     WHERE ${userDeploymentMatchSql(1)}
+     WHERE ${userDeploymentFollowUpMatchSql(1)}
        AND ${AUDIT_START_YEAR_FILTER}
      ORDER BY ma.app_name`,
     [deployerUsername],

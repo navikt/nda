@@ -7,7 +7,7 @@ import { PROTECTED_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { isFullCommitSha } from '~/lib/git-constants'
 import type { buildGithubPrDataFromSnapshots } from './build-github-pr-data'
 import { getCachedPrData } from './fetch-data/pr-data.server'
-import type { StoredVerificationResult, VerificationInput, VerificationResult } from './types'
+import type { CommitCoauthorLookup, StoredVerificationResult, VerificationInput, VerificationResult } from './types'
 
 export async function storeVerificationResult(
   deploymentId: number,
@@ -25,6 +25,7 @@ export async function storeVerificationResult(
   commitCacheContext?: {
     repository: string
     commitsBetween: VerificationInput['commitsBetween']
+    coauthorLookup?: CommitCoauthorLookup
   },
   storage?: {
     executor: Pick<PoolClient, 'query'>
@@ -33,6 +34,7 @@ export async function storeVerificationResult(
 ): Promise<{ verificationRunId: number }> {
   const storedResult: StoredVerificationResult = {
     ...result,
+    ...(commitCacheContext?.coauthorLookup && { coauthorLookup: commitCacheContext.coauthorLookup }),
     comparisonRange:
       input.previousDeployment?.commitSha &&
       isFullCommitSha(input.previousDeployment.commitSha) &&

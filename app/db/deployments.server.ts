@@ -12,7 +12,7 @@ import { baselineActionSql } from './baseline-action'
 import { pool } from './connection.server'
 import { repositoryDeploymentSql } from './repository-deployment-sql'
 import { effectiveAuditStartYearSql, effectiveDefaultBranchSql } from './repository-settings-sql'
-import { lowerUsernames, userDeploymentMatchAnySql } from './user-deployment-match'
+import { lowerUsernames, userDeploymentFollowUpMatchAnySql, userDeploymentMatchAnySql } from './user-deployment-match'
 
 export const TITLE_COALESCE_SQL = `COALESCE(d.title, d.github_pr_data->>'title', c.original_pr_title, c.message, d.unverified_commits->0->>'message')`
 
@@ -34,6 +34,7 @@ export interface Deployment {
   deployment_source_id: string | null
   created_at: Date
   deployer_username: string | null
+  commit_coauthor_usernames?: string[] | null
   commit_sha: string | null
   trigger_url: string | null
   detected_github_owner: string | null
@@ -232,6 +233,7 @@ export interface DeploymentFilters {
   only_missing_four_eyes?: boolean
   deployer_username?: string
   deployer_usernames?: string[]
+  include_coauthor_follow_up?: boolean
   exclude_deployer_usernames?: string[]
   unmapped_deployers?: boolean
   commit_sha?: string
@@ -361,7 +363,8 @@ function deploymentFilterSql(filters?: DeploymentFilters) {
     if (filters.deployer_usernames.length === 0) {
       whereSql += ' AND FALSE'
     } else {
-      whereSql += ` AND ${userDeploymentMatchAnySql(paramIndex)}`
+      const match = filters.include_coauthor_follow_up ? userDeploymentFollowUpMatchAnySql : userDeploymentMatchAnySql
+      whereSql += ` AND ${match(paramIndex)}`
       params.push(lowerUsernames(filters.deployer_usernames))
       paramIndex++
     }

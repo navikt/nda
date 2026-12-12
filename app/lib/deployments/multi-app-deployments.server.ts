@@ -112,6 +112,7 @@ export async function getMultiAppDeploymentsPageData(
     deployer_username: isUnmappedFilter ? undefined : filters.deployer,
     unmapped_deployers: isUnmappedFilter || undefined,
     deployer_usernames: deployerUsernamesFilter,
+    include_coauthor_follow_up: teamFilter === 'mine' && !filters.goal && !filters.goalObjectiveId,
     commit_sha: filters.sha,
     start_date: filters.startDate,
     end_date: filters.endDate,
