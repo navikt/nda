@@ -485,7 +485,7 @@ NAIS_GRAPHQL_URL=https://console.nav.cloud.nais.io/graphql
 
 Autentisering mot Nais-APIet skjer via et service account-token som Nais-plattformen automatisk monterer som en fil. Token-stien injiseres via `NAIS_SERVICE_ACCOUNT_TOKEN_PATH` og leses ved hvert API-kall for å støtte rotasjon.
 
-> **Lokal utvikling**: Bruk `nais alpha api proxy` for å få tilgang til Nais-APIet lokalt. Proxyen kjører på `http://localhost:4242` og håndterer autentisering automatisk.
+> **Lokal utvikling**: Bruk `nais api proxy` for å få tilgang til Nais-APIet lokalt. Proxyen kjører på `http://localhost:4242` og håndterer autentisering automatisk.
 
 ---
 
