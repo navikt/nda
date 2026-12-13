@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: 'postgres:18.7'
+    container_name: "nda"
+    environment:
+      - 'POSTGRES_USER=nda'
+      - 'POSTGRES_PASSWORD=nda'
+      - 'POSTGRES_DB=nda'
+    ports:
+      - '5431:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U nda -d nda']
+      interval: 2s
+      timeout: 3s
+      retries: 30
