@@ -16,7 +16,7 @@ export default defineConfig({
   },
   test: {
     testTimeout: 15000,
-    exclude: ['app/db/__tests__/integration/**', 'node_modules/**'],
+    exclude: ['app/db/__tests__/integration/**', '**/node_modules/**'],
     coverage: {
       provider: 'v8',
       include: ['app/lib/**/*.ts'],
