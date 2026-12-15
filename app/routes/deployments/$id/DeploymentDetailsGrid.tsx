@@ -14,6 +14,7 @@ export type DeploymentDetailsGridProps = {
     | 'detected_github_owner'
     | 'detected_github_repo_name'
     | 'deployer_username'
+    | 'commit_coauthor_usernames'
     | 'branch_name'
     | 'parent_commits'
     | 'trigger_url'
@@ -44,6 +45,7 @@ export function DeploymentDetailsGrid({
   const isSameCommit = hasPreviousCommit && previousDeploymentForDiff?.commit_sha === deployment.commit_sha
   const canLinkToDiff = deployment.detected_github_owner && deployment.detected_github_repo_name
   const canLinkToRepository = !requireRepositoryIdentity || Boolean(canLinkToDiff)
+  const coauthors = deployment.commit_coauthor_usernames ?? []
 
   return (
     <>
@@ -57,6 +59,20 @@ export function DeploymentDetailsGrid({
             <UserName username={deployment.deployer_username} userMappings={userMappings} link="github" />
           </BodyShort>
         </VStack>
+
+        {coauthors.length > 0 && (
+          <VStack gap="space-4">
+            <Detail>Medforfattere</Detail>
+            <BodyShort>
+              {coauthors.map((username, index) => (
+                <span key={username}>
+                  {index > 0 && ', '}
+                  <UserName username={username} userMappings={userMappings} link="github" />
+                </span>
+              ))}
+            </BodyShort>
+          </VStack>
+        )}
 
         {hasPreviousCommit && (
           <VStack gap="space-4">
