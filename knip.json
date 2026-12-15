@@ -7,7 +7,8 @@
     "landing": {
       "entry": ["src/pages/**/*.{astro,js,ts}"],
       "project": ["**/*.{astro,js,mjs,ts,tsx}"],
-      "ignoreBinaries": ["astro"]
+      "ignoreBinaries": ["astro"],
+      "ignoreDependencies": ["@emnapi/runtime"]
     }
   },
   "ignoreDependencies": [
