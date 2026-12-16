@@ -237,5 +237,35 @@ describe('repository deployment comparison', () => {
     expect(markup).toContain('Commits i denne leveransen (2)')
     expect(markup).toContain('Endringer siden forrige leveranse')
     expect(markup).toContain('Denne leveransen består av 2 commits, 1 fra bot og 1 fra menneske.')
+    expect(markup).not.toContain('Medforfattere')
+  })
+
+  it('shows stored coauthors on an approved application deployment', () => {
+    const router = createMemoryRouter([
+      {
+        path: '*',
+        element: (
+          <DeploymentDetailPage
+            loaderData={{
+              ...deploymentDetailsData,
+              deployment: {
+                ...deploymentDetailsData.deployment,
+                four_eyes_status: 'approved',
+                commit_coauthor_usernames: ['stille-fjell', 'rask-elv'],
+              },
+              userMappings: {
+                ...deploymentDetailsData.userMappings,
+                'stille-fjell': { display_name: 'Stille Fjell' },
+                'rask-elv': { display_name: 'Rask Elv' },
+              },
+            }}
+          />
+        ),
+      },
+    ])
+    const markup = renderToStaticMarkup(<RouterProvider router={router} />)
+    expect(markup).toContain('Medforfattere')
+    expect(markup).toContain('Stille Fjell')
+    expect(markup).toContain('Rask Elv')
   })
 })

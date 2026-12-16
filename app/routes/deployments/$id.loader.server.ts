@@ -243,6 +243,7 @@ export async function loader({ params, request, url }: Route.LoaderArgs) {
   }
 
   addId(deployment.deployer_username)
+  for (const coauthor of deployment.commit_coauthor_usernames ?? []) addId(coauthor)
   for (const nd of nearbyDeployments) addId(nd.deployer_username)
   addId(deployment.github_pr_data?.creator?.username)
   addId(deployment.github_pr_data?.merger?.username)
