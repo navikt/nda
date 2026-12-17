@@ -683,47 +683,66 @@ describe('admin actions - audit report scope validation', () => {
     )
   })
 
-  it('requires explicit acceptance of the checked manual deployments before starting a report job', async () => {
-    const deployment = { id: 8, date: '2025-01-10T10:00:00.000Z', triggerEvent: 'workflow_dispatch' }
-    const readiness = {
-      isReady: true,
-      noDeployments: false,
-      totalDeployments: 1,
-      deployments: [],
-      manualDeployments: [deployment],
-    }
-    mockGetRepositoryAuditReportData.mockResolvedValue({ readiness })
-    mockHasActiveReportForPeriod.mockResolvedValue(false)
-    mockCreateReportJob.mockResolvedValue({ created: true, jobId: 'repository-job', status: 'pending' })
-    const action = await getAction()
-    const fields = {
-      app_id: '42',
-      assessment_model: 'repository',
-      period_type: 'yearly',
-      period_start: '2025-01-01',
-      period_end: '2025-12-31',
-    }
-    const submit = (values: Record<string, string>) =>
-      action({ request: buildRequest({ ...fields, ...values }), params: {} })
-    const checked = await submit({ action: 'check_readiness' })
-    const basis = checked?.manualPreviewBasis ?? ''
-    expect(basis).not.toBe('')
+  it.each([
+    { assessmentModel: 'repository', replace: false },
+    { assessmentModel: 'repository', replace: true },
+    { assessmentModel: 'application', replace: false },
+    { assessmentModel: 'application', replace: true },
+  ])(
+    'requires manual acceptance for $assessmentModel reports (replace: $replace)',
+    async ({ assessmentModel, replace }) => {
+      const deployment = { id: 8, date: '2025-01-10T10:00:00.000Z', triggerEvent: 'workflow_dispatch' }
+      const readiness = {
+        isReady: true,
+        noDeployments: false,
+        totalDeployments: 1,
+        deployments: [],
+        manualDeployments: [deployment],
+      }
+      mockGetRepositoryAuditReportData.mockResolvedValue({ readiness })
+      mockCheckAuditReadiness.mockResolvedValue({
+        is_ready: true,
+        no_deployments: false,
+        pending_deployments: [],
+        missing_approver_deployments: [],
+        manualDeployments: [deployment],
+        manual_trigger_count: 1,
+      })
+      mockHasActiveReportForPeriod.mockResolvedValue(replace)
+      mockCreateReportJob.mockResolvedValue({ created: true, jobId: 'report-job', status: 'pending' })
+      const action = await getAction()
+      const fields = {
+        app_id: '42',
+        assessment_model: assessmentModel,
+        period_type: 'yearly',
+        period_start: '2025-01-01',
+        period_end: '2025-12-31',
+        ...(replace ? { supersede_reason: 'Oppdaterer rapporten' } : {}),
+      }
+      const submit = (values: Record<string, string>) =>
+        action({ request: buildRequest({ ...fields, ...values }), params: {} })
+      const checked = await submit({ action: 'check_readiness' })
+      const basis = checked?.manualPreviewBasis ?? ''
+      expect(basis).not.toBe('')
 
-    expect(await submit({ action: 'generate_report', manual_preview_basis: basis })).toMatchObject({
-      manualAcceptanceError: expect.stringContaining('Bekreft'),
-    })
-    expect(
-      await submit({
-        action: 'generate_report',
-        manual_preview_basis: 'stale',
-        accept_manual_deployments: 'yes',
-      }),
-    ).toMatchObject({ error: expect.stringContaining('Kontroller grunnlaget') })
-    expect(mockCreateReportJob).not.toHaveBeenCalled()
+      expect(await submit({ action: 'generate_report', manual_preview_basis: basis })).toMatchObject({
+        manualAcceptanceError: expect.stringContaining('Bekreft'),
+      })
+      expect(
+        await submit({
+          action: 'generate_report',
+          manual_preview_basis: 'stale',
+          accept_manual_deployments: 'yes',
+        }),
+      ).toMatchObject({ error: expect.stringContaining('Kontroller grunnlaget') })
+      expect(mockCreateReportJob).not.toHaveBeenCalled()
 
-    await submit({ action: 'generate_report', manual_preview_basis: basis, accept_manual_deployments: 'yes' })
-    expect(mockProcessReportJobAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ manualDeploymentAcceptance: expect.objectContaining({ basis }) }),
-    )
-  })
+      expect(
+        await submit({ action: 'generate_report', manual_preview_basis: basis, accept_manual_deployments: 'yes' }),
+      ).toEqual({ jobStarted: 'report-job', jobAssessmentModel: assessmentModel })
+      expect(mockProcessReportJobAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ manualDeploymentAcceptance: expect.objectContaining({ basis }) }),
+      )
+    },
+  )
 })

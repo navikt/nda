@@ -355,6 +355,7 @@ export function AuditReportGenerateSection({
         {/* Steg 3: Generer/Erstatt rapport (bare når klar) */}
         {isReady && readinessMatchesPeriod && (
           <GenerateAction
+            key={manualPreviewBasis}
             manualDeployments={manualDeployments}
             manualPreviewBasis={manualPreviewBasis}
             manualAcceptanceError={manualAcceptanceError}
@@ -588,6 +589,12 @@ function GenerateAction({
   pendingJobId: string | null
   noDeployments: boolean
 }) {
+  const [hasAcceptedManualDeployments, setHasAcceptedManualDeployments] = useState(false)
+  const requiresManualAcceptance = manualDeployments.length > 0
+  const isMissingRequiredInput =
+    (!!existingReportForPeriod && !supersedeReason.trim()) ||
+    (requiresManualAcceptance && (!manualPreviewBasis || !hasAcceptedManualDeployments))
+
   return (
     <VStack gap="space-12">
       {existingReportForPeriod && (
@@ -612,7 +619,7 @@ function GenerateAction({
           </VStack>
         </Alert>
       )}
-      {manualDeployments.length > 0 && manualPreviewBasis && (
+      {requiresManualAcceptance && (
         <Alert variant="warning" size="small">
           <VStack gap="space-8">
             <Heading level="4" size="xsmall">
@@ -620,17 +627,24 @@ function GenerateAction({
               {manualDeployments.length === 1 ? 'manuelt trigget leveranse' : 'manuelt triggede leveranser'}
             </Heading>
             <BodyShort size="small">{MANUAL_DEPLOYMENTS_NOTICE}</BodyShort>
-            <input type="hidden" name="manual_preview_basis" value={manualPreviewBasis} />
-            <CheckboxGroup
-              key={manualPreviewBasis}
-              legend="Bekreft forbeholdet"
-              error={manualAcceptanceError}
-              size="small"
-            >
-              <Checkbox name="accept_manual_deployments" value="yes">
-                {MANUAL_DEPLOYMENTS_CONFIRMATION}
-              </Checkbox>
-            </CheckboxGroup>
+            {manualPreviewBasis ? (
+              <>
+                <input type="hidden" name="manual_preview_basis" value={manualPreviewBasis} />
+                <CheckboxGroup
+                  legend="Bekreft forbeholdet"
+                  error={manualAcceptanceError}
+                  size="small"
+                  value={hasAcceptedManualDeployments ? ['yes'] : []}
+                  onChange={(values) => setHasAcceptedManualDeployments(values.includes('yes'))}
+                >
+                  <Checkbox name="accept_manual_deployments" value="yes">
+                    {MANUAL_DEPLOYMENTS_CONFIRMATION}
+                  </Checkbox>
+                </CheckboxGroup>
+              </>
+            ) : (
+              <BodyShort size="small">Kontroller grunnlaget på nytt for å kunne bekrefte forbeholdet.</BodyShort>
+            )}
           </VStack>
         </Alert>
       )}
@@ -640,10 +654,11 @@ function GenerateAction({
           type="submit"
           name="action"
           value="generate_report"
-          variant="primary"
+          variant={isMissingRequiredInput ? 'secondary' : 'primary'}
+          data-color={isMissingRequiredInput ? 'neutral' : undefined}
           size="small"
           loading={(isGeneratingReport && !pendingJobId) || !!pendingJobId}
-          disabled={!!pendingJobId || (!!existingReportForPeriod && !supersedeReason.trim())}
+          disabled={!!pendingJobId || isMissingRequiredInput}
         >
           {pendingJobId
             ? 'Genererer...'
