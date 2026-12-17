@@ -5,11 +5,14 @@ import {
   BodyShort,
   Box,
   Button,
+  DatePicker,
+  type DateValidationT,
   Detail,
   Heading,
   HStack,
   Select,
   Textarea,
+  useDatepicker,
   VStack,
 } from '@navikt/ds-react'
 import { useEffect, useState } from 'react'
@@ -23,12 +26,13 @@ import {
 import { toDateString } from '~/lib/date-utils'
 import { getFourEyesStatusLabel } from '~/lib/four-eyes-status'
 import {
+  buildCustomDatePeriod,
   buildCustomPeriod,
   findExistingReportForPeriod,
   getCompletedPeriods,
+  getReportCalendarDate,
   REPORT_PERIOD_TYPE_LABELS,
   type ReportPeriod,
-  type ReportPeriodType,
 } from '~/lib/report-periods'
 import { REPOSITORY_AUDIT_BLOCKER_LABELS, type RepositoryAuditReadiness } from '~/lib/repository-audit-report'
 import type { UserLookupMap } from '~/lib/user-display'
@@ -55,6 +59,18 @@ function monthKey(period: ReportPeriod): string {
   return toDateString(period.startDate).slice(0, 7)
 }
 
+const PERIOD_OPTIONS = {
+  ...REPORT_PERIOD_TYPE_LABELS,
+  custom: 'Egendefinert (måneder)',
+  'custom-dates': 'Egendefinert (datoer)',
+}
+
+function getDatePickerError(validation: DateValidationT): string | undefined {
+  if (validation.isBefore) return 'Datoen kan ikke være før revisjonsstartåret.'
+  if (validation.isAfter) return 'Siste mulige dato er i går.'
+  if (!validation.isEmpty && !validation.isValidDate) return 'Skriv en gyldig dato.'
+}
+
 export function AuditReportGenerateSection({
   appId,
   appUrl,
@@ -70,12 +86,37 @@ export function AuditReportGenerateSection({
   isGeneratingReport,
   pendingJobId,
 }: AuditReportGenerateSectionProps) {
-  const [periodType, setPeriodType] = useState<ReportPeriodType>('yearly')
+  const [periodType, setPeriodType] = useState<keyof typeof PERIOD_OPTIONS>('yearly')
   const [assessmentModel, setAssessmentModel] = useState(initialAssessmentModel)
-  const availablePeriods = getCompletedPeriods(periodType, new Date(), auditStartYear)
+  const availablePeriods =
+    periodType === 'custom-dates' ? [] : getCompletedPeriods(periodType, new Date(), auditStartYear)
   const [selectedPeriodIndex, setSelectedPeriodIndex] = useState(0)
 
-  const completedMonths = getCompletedPeriods('monthly', new Date(), auditStartYear)
+  const today = getReportCalendarDate()
+  const latestDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
+  const earliestDate = auditStartYear === undefined ? undefined : new Date(auditStartYear, 0, 1)
+  const hasCompletedDates = !earliestDate || earliestDate <= latestDate
+  const [fromDateError, setFromDateError] = useState<string>()
+  const [toDateError, setToDateError] = useState<string>()
+  const fromPicker = useDatepicker({
+    fromDate: hasCompletedDates ? earliestDate : undefined,
+    toDate: latestDate,
+    today,
+    allowTwoDigitYear: false,
+    onValidate: (validation) => setFromDateError(getDatePickerError(validation)),
+  })
+  const toPicker = useDatepicker({
+    fromDate: hasCompletedDates ? earliestDate : undefined,
+    toDate: latestDate,
+    today,
+    allowTwoDigitYear: false,
+    onValidate: (validation) => setToDateError(getDatePickerError(validation)),
+  })
+  const fromDate = fromPicker.selectedDay
+  const toDate = toPicker.selectedDay
+  const datesOutOfOrder = fromDate && toDate && fromDate > toDate
+
+  const completedMonths = getCompletedPeriods('monthly', today, auditStartYear)
   const latestMonthKey = completedMonths[0] ? monthKey(completedMonths[0]) : ''
   const earliestMonth = completedMonths.at(-1)
   const earliestMonthKey = earliestMonth ? monthKey(earliestMonth) : ''
@@ -92,6 +133,10 @@ export function AuditReportGenerateSection({
   }, [auditStartYear])
 
   const selectedPeriod: ReportPeriod | undefined = (() => {
+    if (periodType === 'custom-dates') {
+      if (!fromDate || !toDate || (earliestDate && fromDate < earliestDate)) return undefined
+      return buildCustomDatePeriod(fromDate, toDate) ?? undefined
+    }
     if (periodType === 'custom') {
       const fromPeriod = completedMonths.find((p) => monthKey(p) === customFromKey)
       const toPeriod = completedMonths.find((p) => monthKey(p) === customToKey)
@@ -162,20 +207,38 @@ export function AuditReportGenerateSection({
             label="Rapporttype"
             value={periodType}
             onChange={(e) => {
-              setPeriodType(e.target.value as ReportPeriodType)
+              setPeriodType(e.target.value as keyof typeof PERIOD_OPTIONS)
               setSelectedPeriodIndex(0)
             }}
             size="small"
             style={{ minWidth: '140px' }}
           >
-            {Object.entries(REPORT_PERIOD_TYPE_LABELS).map(([value, label]) => (
+            {Object.entries(PERIOD_OPTIONS).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
             ))}
           </Select>
 
-          {periodType === 'custom' ? (
+          {periodType === 'custom-dates' ? (
+            hasCompletedDates ? (
+              <>
+                <DatePicker {...fromPicker.datepickerProps}>
+                  <DatePicker.Input {...fromPicker.inputProps} label="Fra og med" size="small" error={fromDateError} />
+                </DatePicker>
+                <DatePicker {...toPicker.datepickerProps}>
+                  <DatePicker.Input
+                    {...toPicker.inputProps}
+                    label="Til og med"
+                    size="small"
+                    error={toDateError ?? (datesOutOfOrder ? 'Til-dato kan ikke være før fra-dato.' : undefined)}
+                  />
+                </DatePicker>
+              </>
+            ) : (
+              <BodyShort size="small">Ingen avsluttede dager fra revisjonsstartåret.</BodyShort>
+            )
+          ) : periodType === 'custom' ? (
             <>
               <Select
                 label="Fra og med"

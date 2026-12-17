@@ -23,7 +23,12 @@ import { endOfDay, parseLocalDate } from '~/lib/date-utils'
 import { getFormString, isValidSlackChannel } from '~/lib/form-validators'
 import { logger } from '~/lib/logger.server'
 import { processReportJobAsync } from '~/lib/report-job-processor.server'
-import { buildCustomPeriod, isValidReportPeriodType, type ReportPeriodType, resolvePeriod } from '~/lib/report-periods'
+import {
+  buildCustomDatePeriod,
+  isValidReportPeriodType,
+  type ReportPeriodType,
+  resolvePeriod,
+} from '~/lib/report-periods'
 import type { SlackConfigSettingKey } from '~/lib/slack/config-setting-keys'
 import { serializeUserLookups } from '~/lib/user-display'
 
@@ -71,23 +76,9 @@ async function resolveAndValidateReportPeriod(
   }
 
   if (periodType === 'custom') {
-    const resolvedCustom = buildCustomPeriod(
-      periodStart.getFullYear(),
-      periodStart.getMonth(),
-      periodEnd.getFullYear(),
-      periodEnd.getMonth(),
-    )
-    const isAligned =
-      !!resolvedCustom &&
-      resolvedCustom.startDate.getTime() === periodStart.getTime() &&
-      resolvedCustom.endDate.getTime() === periodEnd.getTime()
-
-    if (!isAligned) {
-      const expectedEnd = new Date(periodEnd.getFullYear(), periodEnd.getMonth() + 1, 0, 23, 59, 59, 999)
-      if (expectedEnd >= new Date()) {
-        return { period: null, error: 'Kan ikke generere rapport for ufullstendige perioder' }
-      }
-      return { period: null, error: 'Egendefinert periode må dekke hele kalendermåneder' }
+    const resolvedCustom = buildCustomDatePeriod(periodStart, periodEnd)
+    if (!resolvedCustom) {
+      return { period: null, error: 'Kan ikke generere rapport for ufullstendige perioder' }
     }
 
     return {
@@ -302,7 +293,7 @@ export async function action({ request }: { request: Request; params: Record<str
       return { error: 'Ugyldig datoformat for periode (forventet YYYY-MM-DD)' }
     }
 
-    if (parsedEnd > new Date()) {
+    if (periodTypeRaw !== 'custom' && parsedEnd > new Date()) {
       return { error: 'Kan ikke generere rapport for ufullstendige perioder' }
     }
 

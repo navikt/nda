@@ -33,7 +33,10 @@ Andre miljøer returnerer `400`.
 | `monthly`    | Månedlig     | 12              | hver måned           |
 
 **Viktig:** `periodEnd` og `periodLabel` utledes server-side fra `periodType`
-og `periodStart`. Klienten sender kun `periodType` og `periodStart`.
+og `periodStart` ved statusoppslag og generering. Klienten sender kun `periodType`
+og `periodStart` for å angi perioden. Rapportlisten kan også inneholde `custom`
+fra adminsiden, der `periodStart` og `periodEnd` er inklusive og ikke nødvendigvis
+ligger på månedsgrenser.
 
 Periodedatoer bruker **lokal tid (Oslo)**, konsistent med NDA sin interne
 periodeberegning.
