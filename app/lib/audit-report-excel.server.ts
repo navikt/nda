@@ -14,12 +14,10 @@ import {
   setDeploymentIdLink,
 } from '~/lib/audit-report-excel/sheet-helpers.server'
 import {
+  buildManualDeploymentTable,
   MANUAL_DEPLOYMENTS_COUNT_LABEL,
-  MANUAL_DEPLOYMENTS_HEADERS,
   MANUAL_DEPLOYMENTS_NOTICE,
   MANUAL_DEPLOYMENTS_STATUS,
-  MANUAL_DEPLOYMENTS_TITLE,
-  manualDeploymentRows,
 } from '~/lib/audit-report-manual-deployments'
 import { formatPercentages } from '~/lib/format-percentages'
 
@@ -245,12 +243,22 @@ export async function generateAuditReportExcel(props: AuditReportExcelProps): Pr
 
   addSammendragSheet(workbook, props)
   if (props.reportData.manualDeployments?.length) {
-    const sheet = workbook.addWorksheet(MANUAL_DEPLOYMENTS_TITLE)
-    sheet.columns = [{ width: 25 }, { width: 23 }, { width: 29 }]
-    addIntroRow(sheet, MANUAL_DEPLOYMENTS_NOTICE, 3)
-    applyHeaderRow(sheet, sheet.addRow(MANUAL_DEPLOYMENTS_HEADERS))
-    for (const row of manualDeploymentRows(props.reportData.manualDeployments)) applyDataRow(sheet.addRow(row))
-    sheet.autoFilter = 'A2:C2'
+    const table = buildManualDeploymentTable(props.reportData.manualDeployments, props)
+    const sheet = workbook.addWorksheet(table.title)
+    sheet.columns = [{ width: 25 }, { width: 23 }, { width: 29 }, { width: 20 }]
+    addIntroRow(sheet, MANUAL_DEPLOYMENTS_NOTICE, table.headers.length)
+    applyHeaderRow(sheet, sheet.addRow(table.headers))
+    for (const [rowIndex, values] of table.rows.entries()) {
+      const row = sheet.addRow(values)
+      applyDataRow(row)
+      for (const [index, url] of Object.entries(table.cellLinks[rowIndex])) {
+        const column = Number(index)
+        const cell = row.getCell(column + 1)
+        cell.value = { text: values[column], hyperlink: url }
+        cell.font = { color: { argb: 'FF005B82' }, underline: true }
+      }
+    }
+    sheet.autoFilter = 'A2:D2'
     sheet.views = [{ state: 'frozen', ySplit: 2 }]
   }
   addDeploymentsSheet(

@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs'
 import { describe, expect, it, vi } from 'vitest'
 import { generateAuditReportExcel } from '../audit-report-excel.server'
 import { MANUAL_DEPLOYMENTS_NOTICE, MANUAL_DEPLOYMENTS_TITLE } from '../audit-report-manual-deployments'
+import { generateAuditReportPdf } from '../audit-report-pdf'
 import { generateRepositoryAuditReportExcel } from '../repository-audit-report-excel.server'
 import {
   buildRepositoryDeploymentApproval,
@@ -12,6 +13,8 @@ import {
 } from '../repository-audit-report-output'
 import { generateRepositoryAuditReportPdf } from '../repository-audit-report-pdf'
 import { repositoryReportFixture } from './fixtures/repository-audit-report'
+
+const githubRunUrl = 'https://github.com/navikt/test/actions/runs/42/attempts/2'
 
 function expectManualNoticeFits(workbook: ExcelJS.Workbook) {
   for (const [sheetName, notice] of [
@@ -36,6 +39,7 @@ describe('repository report exports', () => {
       id: 101 + i,
       date: '2026-01-15T11:00:00.000Z',
       triggerEvent: 'repository_dispatch',
+      ...(i === 0 ? { githubRunUrl } : {}),
     }))
     const summary = buildRepositoryReportSummary(props)
     expect(summary.values).toContainEqual(['Status', 'Med forbehold'])
@@ -44,24 +48,31 @@ describe('repository report exports', () => {
       (section) => section.title === MANUAL_DEPLOYMENTS_TITLE,
     )
     expect(manualSection?.rows).toHaveLength(11)
-    expect(manualSection?.rows.at(-1)).toEqual([expect.stringContaining('12:00'), '111', 'repository_dispatch'])
-    expect(manualSection?.cellLinks).toBeUndefined()
+    expect(manualSection?.rows.at(-1)).toEqual([expect.stringContaining('12:00'), '111', 'repository_dispatch', ''])
     const workbook = new ExcelJS.Workbook()
     await workbook.xlsx.load(Uint8Array.from(await generateRepositoryAuditReportExcel(props)).buffer)
-    expect(workbook.getWorksheet(MANUAL_DEPLOYMENTS_TITLE)?.getCell('B13').value).toBe('111')
+    const sheet = workbook.getWorksheet(MANUAL_DEPLOYMENTS_TITLE)
+    const ndaUrl = `https://nda.ansatt.nav.no/team/${props.teamSlug}/env/${props.environmentName}/app/${props.appName}/deployments/101?view=repository`
+    expect(sheet?.getCell('B3').value).toEqual({ text: '101', hyperlink: ndaUrl })
+    expect(sheet?.getCell('D3').value).toEqual({ text: 'Åpne kjøringen', hyperlink: githubRunUrl })
+    expect(sheet?.getCell('D13').hyperlink).toBeUndefined()
     expectManualNoticeFits(workbook)
-    expect((await generateRepositoryAuditReportPdf(props)).subarray(0, 5).toString()).toBe('%PDF-')
+    const pdf = (await generateRepositoryAuditReportPdf(props)).toString()
+    expect(pdf).toContain(`/URI (${ndaUrl})`)
+    expect(pdf).toContain(`/URI (${githubRunUrl})`)
   })
 
-  it('gives the application Excel notice enough height in both sheets', async () => {
+  it('links to both sources in the application report and gives the Excel notices enough height', async () => {
     const props = repositoryReportFixture()
-    const buffer = await generateAuditReportExcel({
+    const applicationProps = {
       ...props,
       year: 2026,
       repository: 'navikt/test',
       reportData: {
         deployments: [],
-        manualDeployments: [{ id: 101, date: '2026-01-15T11:00:00.000Z', triggerEvent: 'workflow_dispatch' }],
+        manualDeployments: [
+          { id: 101, date: '2026-01-15T11:00:00.000Z', triggerEvent: 'workflow_dispatch', githubRunUrl },
+        ],
         manual_approvals: [],
         contributors: [],
         reviewers: [],
@@ -71,10 +82,17 @@ describe('repository report exports', () => {
         show_unverified_commits_note: false,
         admin_resets: [],
       },
-    })
+    }
     const workbook = new ExcelJS.Workbook()
-    await workbook.xlsx.load(Uint8Array.from(buffer).buffer)
+    await workbook.xlsx.load(Uint8Array.from(await generateAuditReportExcel(applicationProps)).buffer)
+    const sheet = workbook.getWorksheet(MANUAL_DEPLOYMENTS_TITLE)
+    const ndaUrl = `https://nda.ansatt.nav.no/team/${props.teamSlug}/env/${props.environmentName}/app/${props.appName}/deployments/101`
+    expect(sheet?.getCell('B3').value).toEqual({ text: '101', hyperlink: ndaUrl })
+    expect(sheet?.getCell('D3').value).toEqual({ text: 'Åpne kjøringen', hyperlink: githubRunUrl })
     expectManualNoticeFits(workbook)
+    const pdf = (await generateAuditReportPdf(applicationProps)).toString()
+    expect(pdf).toContain(`/URI (${ndaUrl})`)
+    expect(pdf).toContain(`/URI (${githubRunUrl})`)
   })
 
   it('uses the Apply source ID in shared report sections and Excel while preserving legacy IDs', async () => {

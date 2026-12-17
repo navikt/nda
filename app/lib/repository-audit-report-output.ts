@@ -1,10 +1,9 @@
 import {
+  buildManualDeploymentTable,
   MANUAL_DEPLOYMENTS_COUNT_LABEL,
-  MANUAL_DEPLOYMENTS_HEADERS,
   MANUAL_DEPLOYMENTS_NOTICE,
   MANUAL_DEPLOYMENTS_STATUS,
   MANUAL_DEPLOYMENTS_TITLE,
-  manualDeploymentRows,
 } from './audit-report-manual-deployments'
 import { DEVIATIONS_INTRO, ndaDeploymentUrl } from './audit-report-texts'
 import { computeDisplayTitle, isExclusivelyThisPr } from './delivery-title'
@@ -446,11 +445,7 @@ export function buildRepositoryReportSections(
   ]
   const deploymentSection = sections[1]
   if (reportData.manualDeployments?.length) {
-    sections.push({
-      title: MANUAL_DEPLOYMENTS_TITLE,
-      headers: MANUAL_DEPLOYMENTS_HEADERS,
-      rows: manualDeploymentRows(reportData.manualDeployments),
-    })
+    sections.push(buildManualDeploymentTable(reportData.manualDeployments, props, 'repository'))
   }
   for (const deployment of reportData.deployments) {
     const delivery = reportData.deliveries.find((item) => item.id === deployment.deliveryId)
