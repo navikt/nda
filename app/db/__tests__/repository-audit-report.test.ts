@@ -159,7 +159,7 @@ describe('repository audit report data', () => {
           ]
         : sql.includes('FROM deployments d')
           ? deployments
-          : sql.includes('FROM github_workflow_runs_raw_snapshots')
+          : sql.includes('SELECT id, fetched_at, data FROM github_workflow_runs_raw_snapshots')
             ? [workflowSnapshot()]
             : [],
     }))
@@ -281,7 +281,7 @@ describe('repository audit report data', () => {
           ]
         : sql.includes('FROM deployments d')
           ? [{ ...deployment(), repository_code_delivery_id: null }]
-          : sql.includes('FROM github_workflow_runs_raw_snapshots')
+          : sql.includes('SELECT id, fetched_at, data FROM github_workflow_runs_raw_snapshots')
             ? [workflowSnapshot()]
             : [],
     }))
@@ -433,7 +433,7 @@ describe('repository audit report data', () => {
     ])
     const sourceQuery = query.getMockImplementation()
     query.mockImplementation(async (sql: string) =>
-      sql.includes('FROM github_workflow_runs_raw_snapshots')
+      sql.includes('SELECT id, fetched_at, data FROM github_workflow_runs_raw_snapshots')
         ? { rows: [{ ...workflowSnapshot(), data: { ...workflowSnapshot().data, run_attempt: 2 } }] }
         : sourceQuery?.(sql),
     )
@@ -452,7 +452,7 @@ describe('repository audit report data', () => {
     async (snapshot) => {
       const existing = query.getMockImplementation()
       query.mockImplementation(async (sql: string) =>
-        sql.includes('FROM github_workflow_runs_raw_snapshots')
+        sql.includes('SELECT id, fetched_at, data FROM github_workflow_runs_raw_snapshots')
           ? { rows: snapshot ? [snapshot] : [] }
           : existing?.(sql),
       )

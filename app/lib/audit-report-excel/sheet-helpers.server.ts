@@ -18,7 +18,26 @@ const CELL_BORDERS: Partial<ExcelJS.Borders> = {
 export function addIntroRow(sheet: ExcelJS.Worksheet, text: string, columnCount: number) {
   const row = sheet.addRow([text])
   sheet.mergeCells(row.number, 1, row.number, columnCount)
-  row.height = 30
+  const width = sheet.columns.slice(0, columnCount).reduce((sum, column) => sum + (column.width ?? 9), 0)
+  const charsPerLine = Math.max(1, Math.floor(width * 0.8))
+  const lines = text.split('\n').reduce((total, paragraph) => {
+    let linesInParagraph = 1
+    let used = 0
+    for (const word of paragraph.split(/\s+/)) {
+      if (used && used + word.length + 1 > charsPerLine) {
+        linesInParagraph += 1
+        used = 0
+      }
+      used += word.length + (used ? 1 : 0)
+      if (used > charsPerLine) {
+        const fullLines = Math.floor((used - 1) / charsPerLine)
+        linesInParagraph += fullLines
+        used -= fullLines * charsPerLine
+      }
+    }
+    return total + linesInParagraph
+  }, 0)
+  row.height = Math.min(409, Math.max(30, 12 * lines + 8))
   row.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F4F8' } }
   row.getCell(1).font = { size: 9, color: { argb: 'FF333333' } }
   row.getCell(1).alignment = { wrapText: true, vertical: 'middle' }

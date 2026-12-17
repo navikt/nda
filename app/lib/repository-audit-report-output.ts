@@ -1,3 +1,11 @@
+import {
+  MANUAL_DEPLOYMENTS_COUNT_LABEL,
+  MANUAL_DEPLOYMENTS_HEADERS,
+  MANUAL_DEPLOYMENTS_NOTICE,
+  MANUAL_DEPLOYMENTS_STATUS,
+  MANUAL_DEPLOYMENTS_TITLE,
+  manualDeploymentRows,
+} from './audit-report-manual-deployments'
 import { DEVIATIONS_INTRO, ndaDeploymentUrl } from './audit-report-texts'
 import { computeDisplayTitle, isExclusivelyThisPr } from './delivery-title'
 import {
@@ -66,6 +74,7 @@ export const REPOSITORY_REPORT_SECTION_INTRODUCTIONS: Record<string, string> = {
   Kilder: 'Referanser til lagrede snapshots som inngår i rapportens vurdering.',
   Identiteter: 'GitHub-kontokoblinger og identitetsversjoner brukt i vurderingen.',
   Avvik: DEVIATIONS_INTRO,
+  [MANUAL_DEPLOYMENTS_TITLE]: MANUAL_DEPLOYMENTS_NOTICE,
 }
 
 export const REPOSITORY_REPORT_INTRO =
@@ -314,6 +323,7 @@ export function buildRepositoryDeploymentApproval(reportData: RepositoryAuditRep
 
 export function buildRepositoryReportSummary(props: RepositoryReportOutputProps): RepositoryReportSummary {
   const { reportData } = props
+  const manualCount = reportData.manualDeployments?.length ?? 0
   const deviations = reportData.deviations ?? []
   const testRequirement = reportData.app.testRequirement ?? 'none'
   const repositories = [
@@ -358,8 +368,9 @@ export function buildRepositoryReportSummary(props: RepositoryReportOutputProps)
       ['SHA256', props.contentHash],
     ],
     values: [
-      ['Status', 'GODKJENT'],
-      ['Totalt antall deployments', String(reportData.deployments.length)],
+      ['Status', manualCount ? MANUAL_DEPLOYMENTS_STATUS : 'GODKJENT'],
+      ['Totalt antall deployments', String(reportData.deployments.length + manualCount)],
+      ...(manualCount ? [[MANUAL_DEPLOYMENTS_COUNT_LABEL, String(manualCount)] satisfies ReportRow] : []),
       ['Repositoryer i grunnlaget', String(repositories.length)],
       ['Unike kodeleveranser', String(reportData.deliveries.length)],
       ['Kodeleveranser med full dekning', `${approvedDeliveryCount} av ${reportData.deliveries.length}`],
@@ -380,11 +391,15 @@ export function buildRepositoryReportSummary(props: RepositoryReportOutputProps)
       ],
       [
         'Konklusjon',
-        reportData.deployments.length === 0
-          ? 'Ingen deployments registrert i perioden.'
-          : deviations.length > 0
-            ? 'Kodedekning og deploymentkilde oppfyller rapportkravene. Registrerte avvik er vist separat.'
-            : 'Kodedekning og deploymentkilde oppfyller rapportkravene.',
+        manualCount
+          ? reportData.deployments.length
+            ? 'De øvrige leveransene oppfyller rapportkravene. Manuelt triggede leveranser er ikke vurdert av NDA.'
+            : 'Perioden inneholder bare manuelt triggede leveranser. NDA har ikke vurdert disse leveransene.'
+          : reportData.deployments.length === 0
+            ? 'Ingen deployments registrert i perioden.'
+            : deviations.length > 0
+              ? 'Kodedekning og deploymentkilde oppfyller rapportkravene. Registrerte avvik er vist separat.'
+              : 'Kodedekning og deploymentkilde oppfyller rapportkravene.',
       ],
       [
         'Testkrav',
@@ -430,6 +445,13 @@ export function buildRepositoryReportSections(
     },
   ]
   const deploymentSection = sections[1]
+  if (reportData.manualDeployments?.length) {
+    sections.push({
+      title: MANUAL_DEPLOYMENTS_TITLE,
+      headers: MANUAL_DEPLOYMENTS_HEADERS,
+      rows: manualDeploymentRows(reportData.manualDeployments),
+    })
+  }
   for (const deployment of reportData.deployments) {
     const delivery = reportData.deliveries.find((item) => item.id === deployment.deliveryId)
     const pullRequestNumber = deployment.pullRequestNumber ?? null

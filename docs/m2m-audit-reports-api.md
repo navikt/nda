@@ -207,7 +207,9 @@ og en ny jobb opprettes for å erstatte den eksisterende rapporten.
 ```
 
 **Feil:** `409` hvis det finnes en aktiv rapport for perioden og `reason` ikke
-er oppgitt.
+er oppgitt, eller hvis perioden inneholder manuelt triggede leveranser
+(`workflow_dispatch` eller `repository_dispatch`). Rapporter med slike leveranser
+må genereres av en innlogget person som bekrefter forbeholdet på adminsiden i NDA.
 
 ---
 
@@ -312,7 +314,7 @@ Alle feil returnerer JSON:
 | `401`  | Ugyldig eller manglende M2M-token                           |
 | `403`  | Token mangler påkrevd rolle (`access_as_application`)       |
 | `404`  | App, rapport eller jobb ikke funnet                         |
-| `409`  | Aktiv rapport finnes, `reason` ikke oppgitt                 |
+| `409`  | Aktiv rapport finnes uten `reason`, eller perioden krever bekreftelse av manuelt triggede leveranser i NDA |
 
 ## Bruksflyt
 

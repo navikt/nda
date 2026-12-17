@@ -5,6 +5,8 @@ import {
   BodyShort,
   Box,
   Button,
+  Checkbox,
+  CheckboxGroup,
   DatePicker,
   type DateValidationT,
   Detail,
@@ -18,6 +20,13 @@ import {
 import { useEffect, useState } from 'react'
 import { Form, Link } from 'react-router'
 import type { AuditReadinessCheck, AuditReportSummary } from '~/db/audit-reports.server'
+import {
+  MANUAL_DEPLOYMENTS_CONFIRMATION,
+  MANUAL_DEPLOYMENTS_NOTICE,
+  MANUAL_DEPLOYMENTS_TITLE,
+  type ManualReportDeployment,
+  manualDeploymentRows,
+} from '~/lib/audit-report-manual-deployments'
 import {
   AUDIT_REPORT_MODEL_LABELS,
   type AuditReportAssessmentModel,
@@ -36,7 +45,6 @@ import {
 } from '~/lib/report-periods'
 import { REPOSITORY_AUDIT_BLOCKER_LABELS, type RepositoryAuditReadiness } from '~/lib/repository-audit-report'
 import type { UserLookupMap } from '~/lib/user-display'
-import { getWorkflowTriggerLabel } from '~/lib/workflow-trigger-label'
 import { UserName } from './UserName'
 
 interface AuditReportGenerateSectionProps {
@@ -49,6 +57,8 @@ interface AuditReportGenerateSectionProps {
   readinessAssessmentModel?: AuditReportAssessmentModel
   initialAssessmentModel?: AuditReportAssessmentModel
   readinessPeriodKey?: string
+  manualPreviewBasis?: string
+  manualAcceptanceError?: string
   readinessUserMappings: UserLookupMap
   isCheckingReadiness: boolean
   isGeneratingReport: boolean
@@ -81,6 +91,8 @@ export function AuditReportGenerateSection({
   readinessAssessmentModel = 'application',
   initialAssessmentModel = 'application',
   readinessPeriodKey,
+  manualPreviewBasis,
+  manualAcceptanceError,
   readinessUserMappings,
   isCheckingReadiness,
   isGeneratingReport,
@@ -172,6 +184,8 @@ export function AuditReportGenerateSection({
   const isReady = assessmentModel === 'repository' ? repositoryReadiness?.isReady : readinessData?.is_ready
   const noDeployments =
     assessmentModel === 'repository' ? repositoryReadiness?.noDeployments : readinessData?.no_deployments
+  const manualDeployments =
+    (assessmentModel === 'repository' ? repositoryReadiness?.manualDeployments : readinessData?.manualDeployments) ?? []
 
   return (
     <Form method="post">
@@ -341,6 +355,9 @@ export function AuditReportGenerateSection({
         {/* Steg 3: Generer/Erstatt rapport (bare når klar) */}
         {isReady && readinessMatchesPeriod && (
           <GenerateAction
+            manualDeployments={manualDeployments}
+            manualPreviewBasis={manualPreviewBasis}
+            manualAcceptanceError={manualAcceptanceError}
             selectedPeriod={selectedPeriod}
             existingReportForPeriod={existingReportForPeriod}
             supersedeReason={supersedeReason}
@@ -363,10 +380,13 @@ function RepositoryReadinessResult({ readiness, appUrl }: { readiness: Repositor
           {readiness.isReady
             ? readiness.noDeployments
               ? 'Klar for nullrapport'
-              : 'Klar for leveranserapport'
+              : readiness.manualDeployments?.length
+                ? 'Klar for leveranserapport med forbehold'
+                : 'Klar for leveranserapport'
             : 'Ikke klar'}
         </Heading>
         <BodyShort size="small">{readiness.totalDeployments} deployments i perioden.</BodyShort>
+        <ManualDeploymentList deployments={readiness.manualDeployments ?? []} />
         {readiness.deployments
           .filter((deployment) => deployment.blockers.length > 0)
           .map((deployment) => (
@@ -401,7 +421,11 @@ function ReadinessResult({
             <>
               <CheckmarkCircleIcon aria-hidden fontSize="1.5rem" />
               <Heading size="xsmall" level="3">
-                {readinessData.no_deployments ? 'Klar for nullrapport' : 'Klar for leveranserapport'}
+                {readinessData.no_deployments
+                  ? 'Klar for nullrapport'
+                  : readinessData.manual_trigger_count
+                    ? 'Klar for leveranserapport med forbehold'
+                    : 'Klar for leveranserapport'}
               </Heading>
             </>
           ) : (
@@ -487,14 +511,7 @@ function ReadinessResult({
           />
         )}
 
-        {readinessData.manual_trigger_count > 0 && (
-          <DeploymentList
-            label="Manuelt triggede deployments:"
-            deployments={readinessData.manual_trigger_deployments}
-            appUrl={appUrl}
-            userMappings={userMappings}
-          />
-        )}
+        <ManualDeploymentList deployments={readinessData.manualDeployments ?? []} />
       </VStack>
     </Box>
   )
@@ -507,7 +524,7 @@ function DeploymentList({
   userMappings,
 }: {
   label: string
-  deployments: AuditReadinessCheck['pending_deployments'] | AuditReadinessCheck['manual_trigger_deployments']
+  deployments: AuditReadinessCheck['pending_deployments']
   appUrl: string
   userMappings: UserLookupMap
 }) {
@@ -524,7 +541,6 @@ function DeploymentList({
               {new Date(d.created_at).toLocaleDateString('no-NO')} •{' '}
               <UserName username={d.deployer_username} userMappings={userMappings} link={false} /> •{' '}
               {getFourEyesStatusLabel(d.four_eyes_status)}
-              {'trigger_event' in d && ` • ${getWorkflowTriggerLabel(d.trigger_event)}`}
             </BodyShort>
           </HStack>
         ))}
@@ -533,7 +549,26 @@ function DeploymentList({
   )
 }
 
+function ManualDeploymentList({ deployments }: { deployments: ManualReportDeployment[] }) {
+  if (!deployments.length) return null
+  return (
+    <div>
+      <Detail>{MANUAL_DEPLOYMENTS_TITLE}:</Detail>
+      <VStack gap="space-4">
+        {manualDeploymentRows(deployments).map(([date, id, event]) => (
+          <BodyShort size="small" key={id}>
+            Deployment {id} · {date} · {event}
+          </BodyShort>
+        ))}
+      </VStack>
+    </div>
+  )
+}
+
 function GenerateAction({
+  manualDeployments,
+  manualPreviewBasis,
+  manualAcceptanceError,
   selectedPeriod,
   existingReportForPeriod,
   supersedeReason,
@@ -542,6 +577,9 @@ function GenerateAction({
   pendingJobId,
   noDeployments,
 }: {
+  manualDeployments: ManualReportDeployment[]
+  manualPreviewBasis?: string
+  manualAcceptanceError?: string
   selectedPeriod: ReportPeriod | undefined
   existingReportForPeriod: AuditReportSummary | undefined
   supersedeReason: string
@@ -571,6 +609,28 @@ function GenerateAction({
               size="small"
               minRows={2}
             />
+          </VStack>
+        </Alert>
+      )}
+      {manualDeployments.length > 0 && manualPreviewBasis && (
+        <Alert variant="warning" size="small">
+          <VStack gap="space-8">
+            <Heading level="4" size="xsmall">
+              Rapporten vil inneholde {manualDeployments.length}{' '}
+              {manualDeployments.length === 1 ? 'manuelt trigget leveranse' : 'manuelt triggede leveranser'}
+            </Heading>
+            <BodyShort size="small">{MANUAL_DEPLOYMENTS_NOTICE}</BodyShort>
+            <input type="hidden" name="manual_preview_basis" value={manualPreviewBasis} />
+            <CheckboxGroup
+              key={manualPreviewBasis}
+              legend="Bekreft forbeholdet"
+              error={manualAcceptanceError}
+              size="small"
+            >
+              <Checkbox name="accept_manual_deployments" value="yes">
+                {MANUAL_DEPLOYMENTS_CONFIRMATION}
+              </Checkbox>
+            </CheckboxGroup>
           </VStack>
         </Alert>
       )}

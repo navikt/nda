@@ -1,8 +1,10 @@
+import type { ManualReportDeployment } from '~/lib/audit-report-manual-deployments'
 import { NON_DIFFABLE_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { LATEST_ACTIVE_REPOSITORY_LINK_SQL } from '../../application-repositories.server'
 import { AUDIT_START_YEAR_FILTER } from '../../audit-start-year'
 import { pool } from '../../connection.server'
 import { getDeviationsForPeriod } from '../../deviations.server'
+import { MANUAL_REPORT_TRIGGER_JOIN, toManualReportDeployment } from '../manual-deployments.server'
 import type { AuditDeploymentRow, AuditGoalLinkEntry } from './types'
 
 async function resolveLinkedRepository(monitoredAppId: number): Promise<string> {
@@ -24,6 +26,7 @@ export async function getAuditReportData(
   app: { app_name: string; team_slug: string; environment_name: string; test_requirement: string }
   repository: string
   deployments: AuditDeploymentRow[]
+  manualDeployments?: ManualReportDeployment[]
   manual_approvals: Array<{
     deployment_id: number
     comment_text: string
@@ -64,9 +67,10 @@ export async function getAuditReportData(
   }
   const app = appResult.rows[0]
 
-  const deploymentsResult = await pool.query<AuditDeploymentRow>(
+  const deploymentsResult = await pool.query<AuditDeploymentRow & { manual_trigger_event: string | null }>(
     `SELECT 
        d.id,
+       manual_trigger.event AS manual_trigger_event,
        d.nais_deployment_id,
        d.deployment_source,
        d.deployment_source_id,
@@ -183,6 +187,7 @@ export async function getAuditReportData(
      FROM deployments d
      JOIN monitored_applications ma ON d.monitored_app_id = ma.id
      LEFT JOIN repositories r ON r.id = d.repository_id
+     ${MANUAL_REPORT_TRIGGER_JOIN}
      LEFT JOIN LATERAL (
        SELECT CASE
                 WHEN vr.result->'comparisonRange'->>'headSha' = d.commit_sha
@@ -209,10 +214,11 @@ export async function getAuditReportData(
        AND d.created_at < $3::timestamptz + interval '1 millisecond'
        AND ma.environment_name IN ('prod-fss', 'prod-gcp')
        AND ${AUDIT_START_YEAR_FILTER}
-     ORDER BY d.created_at ASC`,
+     ORDER BY d.created_at ASC, d.id ASC`,
     [monitoredAppId, startDate, endDate],
   )
-  const deployments = deploymentsResult.rows
+  const manualDeployments = deploymentsResult.rows.flatMap(toManualReportDeployment)
+  const deployments = deploymentsResult.rows.filter((row) => !row.manual_trigger_event)
 
   const repository =
     deployments.length > 0
@@ -304,7 +310,10 @@ export async function getAuditReportData(
     `SELECT dsh.deployment_id, dsh.changed_by, dsh.created_at, dsh.details
      FROM deployment_status_history dsh
      JOIN deployments d ON d.id = dsh.deployment_id
+     LEFT JOIN repositories r ON r.id = d.repository_id
+     ${MANUAL_REPORT_TRIGGER_JOIN}
      WHERE d.monitored_app_id = $1
+       AND manual_trigger.event IS NULL
        AND dsh.change_source = 'admin_reset'
        AND dsh.created_at >= $2 AND dsh.created_at < $3::timestamptz + interval '1 millisecond'
      ORDER BY dsh.created_at ASC`,
@@ -378,7 +387,9 @@ export async function getAuditReportData(
     }
   }
 
-  const deviations = await getDeviationsForPeriod(monitoredAppId, startDate, endDate)
+  const deviations = await getDeviationsForPeriod(monitoredAppId, startDate, endDate, {
+    excludeManualDeployments: true,
+  })
 
   const goal_links_by_deployment = new Map<
     number,
@@ -430,6 +441,7 @@ export async function getAuditReportData(
     app,
     repository,
     deployments,
+    manualDeployments,
     manual_approvals,
     legacy_infos,
     baseline_approvals,

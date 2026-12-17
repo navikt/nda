@@ -2,12 +2,15 @@ import { getRepositoryAuditReportData } from '~/db/audit-reports/repository-data
 import {
   archiveAuditReport,
   buildReportData,
+  checkAuditReadiness,
   getAuditReportData,
   saveAuditReport,
   saveAuditReportFile,
 } from '~/db/audit-reports.server'
 import { claimReportJob, setReportJobAuditReportId, updateReportJobStatus } from '~/db/report-jobs.server'
 import { generateAuditReportExcel } from '~/lib/audit-report-excel.server'
+import { manualDeploymentBasis } from '~/lib/audit-report-manual-acceptance.server'
+import { MANUAL_DEPLOYMENTS_BASIS_ERROR, type ManualDeploymentAcceptance } from '~/lib/audit-report-manual-deployments'
 import type { AuditReportAssessmentModel } from '~/lib/audit-report-model'
 import { generateAuditReportPdf } from '~/lib/audit-report-pdf'
 import { logger } from '~/lib/logger.server'
@@ -27,6 +30,7 @@ interface ReportJobParams {
   generatedByApp?: string
   supersedeReason?: string
   assessmentModel?: AuditReportAssessmentModel
+  manualDeploymentAcceptance?: ManualDeploymentAcceptance
 }
 
 export async function processReportJobAsync(params: ReportJobParams) {
@@ -42,6 +46,7 @@ export async function processReportJobAsync(params: ReportJobParams) {
     generatedByApp,
     supersedeReason,
     assessmentModel = 'application',
+    manualDeploymentAcceptance,
   } = params
   let reportId: number | null = null
   try {
@@ -52,6 +57,29 @@ export async function processReportJobAsync(params: ReportJobParams) {
 
     const data = await loadReportData(appId, periodStart, periodEnd, assessmentModel)
     const { reportData } = data
+    const manualDeployments = reportData.manualDeployments ?? []
+    if (manualDeployments.length || manualDeploymentAcceptance) {
+      const basis = manualDeploymentBasis(appId, assessmentModel, periodStart, periodEnd, manualDeployments)
+      if (
+        generatedByApp ||
+        !generatedBy ||
+        manualDeploymentAcceptance?.acceptedBy !== generatedBy ||
+        manualDeploymentAcceptance.basis !== basis
+      ) {
+        throw new Error(MANUAL_DEPLOYMENTS_BASIS_ERROR)
+      }
+      if (assessmentModel === 'application') {
+        const readiness = await checkAuditReadiness(appId, periodStart, periodEnd)
+        if (!readiness.is_ready) throw new Error('Applikasjonsgrunnlaget oppfyller ikke rapportkravene.')
+        if (
+          manualDeploymentBasis(appId, assessmentModel, periodStart, periodEnd, readiness.manualDeployments ?? []) !==
+          basis
+        ) {
+          throw new Error(MANUAL_DEPLOYMENTS_BASIS_ERROR)
+        }
+      }
+      reportData.manualDeploymentAcceptance = manualDeploymentAcceptance
+    }
 
     const report = await saveAuditReport({
       monitoredAppId: appId,

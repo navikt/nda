@@ -1,3 +1,5 @@
+import type { ManualReportData } from '~/lib/audit-report-manual-deployments'
+
 export interface AuditDeploymentRow {
   id: number
   nais_deployment_id: string | null
@@ -29,7 +31,7 @@ export interface AdminResetEntry {
   reason: string
 }
 
-export interface AuditReportData {
+export interface AuditReportData extends ManualReportData {
   deployments: AuditDeploymentEntry[]
   manual_approvals: ManualApprovalEntry[]
   contributors: ContributorEntry[]

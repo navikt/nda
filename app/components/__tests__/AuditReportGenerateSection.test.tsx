@@ -3,6 +3,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ErstattRapport,
+  KlarMedForbehold,
   RepositoryBlocked,
   RepositoryReady,
 } from '~/routes/__stories__/AuditReportGenerateSection.stories'
@@ -69,5 +70,39 @@ describe('report model selection', () => {
         auditReports: applicationReports.map((report) => ({ ...report, assessment_model: 'repository' })),
       }),
     ).toContain('Begrunnelse for ny rapport')
+  })
+
+  it('shows an unchecked acceptance and drops it when the preview does not match the selected period', () => {
+    const args = {
+      ...KlarMedForbehold.args,
+      initialAssessmentModel: 'application' as const,
+      readinessAssessmentModel: 'application' as const,
+    }
+    const markup = render(args)
+    expect(markup).toContain('Rapporten vil inneholde 1 manuelt trigget leveranse')
+    const checkbox = markup.match(/<input[^>]*name="accept_manual_deployments"[^>]*>/)?.[0]
+    expect(checkbox).toBeDefined()
+    expect(checkbox).not.toContain('checked')
+    expect(render({ ...args, readinessPeriodKey: 'yearly:2024-01-01' })).not.toContain('accept_manual_deployments')
+  })
+
+  it('shows every manual deployment before asking for acceptance', () => {
+    const readiness = KlarMedForbehold.args?.readinessData
+    if (!readiness) throw new Error('Missing readiness fixture')
+    const manualDeployments = Array.from({ length: 12 }, (_, index) => ({
+      id: 1001 + index,
+      date: '2025-09-05T00:00:00.000Z',
+      triggerEvent: 'workflow_dispatch',
+    }))
+    const markup = render({
+      ...KlarMedForbehold.args,
+      initialAssessmentModel: 'application',
+      readinessAssessmentModel: 'application',
+      readinessData: { ...readiness, manual_trigger_count: manualDeployments.length, manualDeployments },
+    })
+    const confirmationIndex = markup.indexOf('name="accept_manual_deployments"')
+    expect(confirmationIndex).toBeGreaterThan(0)
+    const preview = markup.slice(0, confirmationIndex)
+    for (const { id } of manualDeployments) expect(preview).toContain(`Deployment ${id} ·`)
   })
 })

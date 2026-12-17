@@ -6,6 +6,7 @@ import type {
   ManualApprovalEntry,
   UnverifiedCommitDeploymentEntry,
 } from '~/db/audit-reports.server'
+import { MANUAL_DEPLOYMENTS_COUNT_LABEL, MANUAL_DEPLOYMENTS_STATUS } from '~/lib/audit-report-manual-deployments'
 import {
   DEVIATIONS_INTRO,
   MANUAL_APPROVALS_INTRO,
@@ -23,6 +24,7 @@ import {
 } from '~/lib/deviation-constants'
 import { formatPercentages } from '~/lib/format-percentages'
 import { registerAuditReportFonts } from './audit-report-pdf/fonts'
+import { ManualDeploymentReportNotice, ManualDeploymentReportPage } from './audit-report-pdf/manual-deployments'
 import { styles } from './audit-report-pdf/styles'
 
 registerAuditReportFonts()
@@ -92,14 +94,16 @@ export function AuditReportPdfDocument(props: AuditReportPdfProps) {
     testRequirement,
   } = props
 
-  const totalDeployments = reportData.deployments.length
+  const manualDeployments = reportData.manualDeployments ?? []
+  const hasManualDeployments = manualDeployments.length > 0
+  const totalDeployments = reportData.deployments.length + manualDeployments.length
   const prApprovedCount = reportData.deployments.filter((d) => d.method === 'pr').length
   const manuallyApprovedCount = reportData.deployments.filter((d) => d.method === 'manual').length
   const baselineCount = reportData.deployments.filter((d) => d.method === 'baseline').length
   const legacyCount = reportData.deployments.filter((d) => d.method === 'legacy').length
   const unverifiableCount = reportData.deployments.filter((d) => d.method === 'unverifiable').length
   const [prDisplay, manualDisplay, baselineDisplay, legacyDisplay, unverifiableDisplay] = formatPercentages(
-    [prApprovedCount, manuallyApprovedCount, baselineCount, legacyCount, unverifiableCount],
+    [prApprovedCount, manuallyApprovedCount, baselineCount, legacyCount, unverifiableCount, manualDeployments.length],
     totalDeployments,
   )
 
@@ -167,12 +171,20 @@ export function AuditReportPdfDocument(props: AuditReportPdfProps) {
           <Text style={styles.summaryTitle}>Sammendrag</Text>
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Status:</Text>
-            <Text style={styles.statusApproved}>✓ GODKJENT</Text>
+            <Text style={hasManualDeployments ? styles.summaryValue : styles.statusApproved}>
+              {hasManualDeployments ? MANUAL_DEPLOYMENTS_STATUS : '✓ GODKJENT'}
+            </Text>
           </View>
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Totalt antall deployments:</Text>
             <Text style={styles.summaryValue}>{totalDeployments}</Text>
           </View>
+          {hasManualDeployments && (
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>{MANUAL_DEPLOYMENTS_COUNT_LABEL}:</Text>
+              <Text style={styles.summaryValue}>{manualDeployments.length}</Text>
+            </View>
+          )}
           <View style={styles.summaryRow}>
             <Text style={styles.summaryLabel}>Via Pull Request:</Text>
             <Text style={styles.summaryValue}>
@@ -219,6 +231,7 @@ export function AuditReportPdfDocument(props: AuditReportPdfProps) {
           </View>
         </View>
 
+        {hasManualDeployments && <ManualDeploymentReportNotice />}
         {totalDeployments === 0 && (
           <View style={styles.methodologyBox}>
             <Text style={styles.methodologyTitle}>Ingen deployments i perioden</Text>
@@ -238,6 +251,7 @@ export function AuditReportPdfDocument(props: AuditReportPdfProps) {
           render={({ pageNumber, totalPages }) => `Side ${pageNumber} av ${totalPages}`}
         />
       </Page>
+      {hasManualDeployments && <ManualDeploymentReportPage deployments={manualDeployments} />}
 
       {/* Godkjenningsmetoder page */}
       <Page size="A4" style={pageStyle}>
@@ -345,17 +359,16 @@ export function AuditReportPdfDocument(props: AuditReportPdfProps) {
             <Text style={styles.methodologyTitle}>4. Komplett sporbarhet</Text>
             <Text style={styles.methodologyText}>
               Deployments som ikke har en gyldig PR-godkjenning (f.eks. direct push til main) krever manuell godkjenning
-              med dokumentasjon via Slack-lenke. Dette sikrer at fire-øyne-prinsippet etterleves for alle
-              produksjonsendringer, enten via forhåndsgodkjenning (PR) eller etterkontroll (manuell).
+              med dokumentasjon via Slack-lenke. For leveranser som vurderes av NDA, dokumenteres fire-øyne-prinsippet
+              enten via godkjenning i PR eller manuell etterkontroll.
             </Text>
           </View>
 
           <View style={styles.methodologyBox}>
             <Text style={styles.methodologyTitle}>5. Uavhengig av branch protection</Text>
             <Text style={styles.methodologyText}>
-              Siden dette systemet utfører uavhengig verifisering av alle deployments mot GitHub, er det ikke avhengig
-              av at branch protection-regler er konfigurert på repository-nivå. Systemet fanger opp alle tilfeller der
-              kode er deployet uten forutgående godkjenning, og krever manuell dokumentasjon for disse.
+              NDA vurderer kodegodkjenning mot GitHub uavhengig av branch protection-reglene. Dette gjelder leveransene
+              som vurderes av NDA.
             </Text>
           </View>
 

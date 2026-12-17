@@ -16,6 +16,13 @@ import { createReportJob, isStaleJob, ReportJobModelConflictError } from '~/db/r
 import { getEffectiveAuditStartYear } from '~/db/repositories.server'
 import { getGithubUserLookups } from '~/db/user-github-lookups.server'
 import { PROD_ENVIRONMENTS } from '~/lib/api/errors'
+import { manualDeploymentBasis } from '~/lib/audit-report-manual-acceptance.server'
+import {
+  MANUAL_DEPLOYMENTS_BASIS_ERROR,
+  MANUAL_DEPLOYMENTS_CONFIRMATION_ERROR,
+  type ManualDeploymentAcceptance,
+  type ManualReportDeployment,
+} from '~/lib/audit-report-manual-deployments'
 import { isAuditReportAssessmentModel } from '~/lib/audit-report-model'
 import { requireUser } from '~/lib/auth.server'
 import { canAccessAppAdmin } from '~/lib/authorization.server'
@@ -214,6 +221,7 @@ export async function action({ request }: { request: Request; params: Record<str
   }
 
   if (action === 'check_readiness') {
+    const reportModel = assessmentModel === 'repository' ? 'repository' : 'application'
     const periodStart = formData.get('period_start') as string
     const periodEnd = formData.get('period_end') as string
     const periodTypeRaw = formData.get('period_type') as string
@@ -239,10 +247,15 @@ export async function action({ request }: { request: Request; params: Record<str
     }
     const { periodStart: resolvedStart, periodEnd: resolvedEnd } = resolved.period
 
+    const previewBasis = (deployments: ManualReportDeployment[] = []) =>
+      deployments.length
+        ? manualDeploymentBasis(appId, reportModel, resolvedStart, resolvedEnd, deployments)
+        : undefined
     if (assessmentModel === 'repository') {
       const { readiness } = await getRepositoryAuditReportData(appId, resolvedStart, resolvedEnd)
       return {
         repositoryReadiness: readiness,
+        manualPreviewBasis: previewBasis(readiness.manualDeployments),
         readinessAssessmentModel: 'repository' as const,
         readinessPeriodKey:
           periodTypeRaw === 'custom'
@@ -264,6 +277,7 @@ export async function action({ request }: { request: Request; params: Record<str
 
     return {
       readiness,
+      manualPreviewBasis: previewBasis(readiness.manualDeployments),
       readinessPeriodKey,
       readinessAssessmentModel: 'application' as const,
       userMappings: serializeUserLookups(userMappings),
@@ -304,9 +318,22 @@ export async function action({ request }: { request: Request; params: Record<str
     const { periodType, periodLabel, year, periodStart, periodEnd } = resolved.period
 
     if (!isAuditReportAssessmentModel(assessmentModel)) return { error: 'Ugyldig vurderingsmodell' }
+    const reportModel = assessmentModel
     const hasExisting = await hasActiveReportForPeriod(appId, periodType, periodStart, periodEnd, assessmentModel)
     if (hasExisting && !supersedeReason) {
       return { error: 'Du må oppgi en begrunnelse når du erstatter en eksisterende rapport.' }
+    }
+
+    const readinessPeriodKey =
+      periodType === 'custom' ? `${periodType}:${periodStartStr}:${periodEndStr}` : `${periodType}:${periodStartStr}`
+    const manualPreviewBasis = getFormString(formData, 'manual_preview_basis')
+    let manualDeploymentAcceptance: ManualDeploymentAcceptance | undefined
+    function checkManualAcceptance(deployments: ManualReportDeployment[] = []) {
+      if (!deployments.length && !manualPreviewBasis) return
+      const basis = manualDeploymentBasis(appId, reportModel, periodStart, periodEnd, deployments)
+      if (manualPreviewBasis !== basis) return MANUAL_DEPLOYMENTS_BASIS_ERROR
+      if (getFormString(formData, 'accept_manual_deployments') !== 'yes') return MANUAL_DEPLOYMENTS_CONFIRMATION_ERROR
+      manualDeploymentAcceptance = { acceptedBy: user.navIdent, acceptedAt: new Date().toISOString(), basis }
     }
 
     if (assessmentModel === 'repository') {
@@ -316,10 +343,18 @@ export async function action({ request }: { request: Request; params: Record<str
           error: 'Kan ikke generere rapport: repositorygrunnlaget oppfyller ikke rapportkravene.',
           repositoryReadiness: readiness,
           readinessAssessmentModel: 'repository' as const,
-          readinessPeriodKey:
-            periodType === 'custom'
-              ? `${periodType}:${periodStartStr}:${periodEndStr}`
-              : `${periodType}:${periodStartStr}`,
+          readinessPeriodKey,
+        }
+      }
+      const error = checkManualAcceptance(readiness.manualDeployments)
+      if (error === MANUAL_DEPLOYMENTS_BASIS_ERROR) return { error }
+      if (error) {
+        return {
+          repositoryReadiness: readiness,
+          readinessAssessmentModel: 'repository' as const,
+          readinessPeriodKey,
+          manualPreviewBasis: manualPreviewBasis ?? undefined,
+          manualAcceptanceError: error,
         }
       }
     } else {
@@ -335,17 +370,22 @@ export async function action({ request }: { request: Request; params: Record<str
         if (readiness.missing_approver_count > 0) {
           reasons.push(`${readiness.missing_approver_count} godkjente deployments mangler godkjenner-data`)
         }
-        if (readiness.manual_trigger_count > 0) {
-          reasons.push(`${readiness.manual_trigger_count} deployments ble manuelt trigget i GitHub Actions`)
-        }
         return {
           error: `Kan ikke generere rapport: ${reasons.join('; ')}.`,
           readiness,
           readinessAssessmentModel: 'application' as const,
-          readinessPeriodKey:
-            periodType === 'custom'
-              ? `${periodType}:${periodStartStr}:${periodEndStr}`
-              : `${periodType}:${periodStartStr}`,
+          readinessPeriodKey,
+        }
+      }
+      const error = checkManualAcceptance(readiness.manualDeployments)
+      if (error === MANUAL_DEPLOYMENTS_BASIS_ERROR) return { error }
+      if (error) {
+        return {
+          readiness,
+          readinessAssessmentModel: 'application' as const,
+          readinessPeriodKey,
+          manualPreviewBasis: manualPreviewBasis ?? undefined,
+          manualAcceptanceError: error,
         }
       }
     }
@@ -367,6 +407,7 @@ export async function action({ request }: { request: Request; params: Record<str
             generatedBy: user.navIdent,
             supersedeReason,
             assessmentModel,
+            manualDeploymentAcceptance,
           }).catch((err) => {
             logger.error(`Stale job re-trigger failed for ${job.jobId}:`, err)
           })
@@ -394,6 +435,7 @@ export async function action({ request }: { request: Request; params: Record<str
       generatedBy: user.navIdent,
       supersedeReason,
       assessmentModel,
+      manualDeploymentAcceptance,
     }).catch((err) => {
       logger.error(`Report job ${jobId} failed:`, err)
     })

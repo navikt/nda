@@ -1,5 +1,7 @@
 import ExcelJS from 'exceljs'
 import { describe, expect, it, vi } from 'vitest'
+import { generateAuditReportExcel } from '../audit-report-excel.server'
+import { MANUAL_DEPLOYMENTS_NOTICE, MANUAL_DEPLOYMENTS_TITLE } from '../audit-report-manual-deployments'
 import { generateRepositoryAuditReportExcel } from '../repository-audit-report-excel.server'
 import {
   buildRepositoryDeploymentApproval,
@@ -11,7 +13,70 @@ import {
 import { generateRepositoryAuditReportPdf } from '../repository-audit-report-pdf'
 import { repositoryReportFixture } from './fixtures/repository-audit-report'
 
+function expectManualNoticeFits(workbook: ExcelJS.Workbook) {
+  for (const [sheetName, notice] of [
+    ['Sammendrag', `Forbehold: ${MANUAL_DEPLOYMENTS_NOTICE}`],
+    [MANUAL_DEPLOYMENTS_TITLE, MANUAL_DEPLOYMENTS_NOTICE],
+  ]) {
+    let noticeRow: ExcelJS.Row | undefined
+    workbook.getWorksheet(sheetName)?.eachRow((row) => {
+      if (row.getCell(1).value === notice) noticeRow = row
+    })
+    expect(noticeRow?.getCell(1).alignment.wrapText).toBe(true)
+    expect(noticeRow?.height).toBeGreaterThanOrEqual(56)
+  }
+}
+
 describe('repository report exports', () => {
+  it('exports all manual deployments separately and gives a manual-only report a qualified status', async () => {
+    const props = repositoryReportFixture()
+    props.reportData.deployments = []
+    props.reportData.deliveries = []
+    props.reportData.manualDeployments = Array.from({ length: 11 }, (_, i) => ({
+      id: 101 + i,
+      date: '2026-01-15T11:00:00.000Z',
+      triggerEvent: 'repository_dispatch',
+    }))
+    const summary = buildRepositoryReportSummary(props)
+    expect(summary.values).toContainEqual(['Status', 'Med forbehold'])
+    expect(summary.values).toContainEqual(['Totalt antall deployments', '11'])
+    const manualSection = buildRepositoryReportSections(props, summary).find(
+      (section) => section.title === MANUAL_DEPLOYMENTS_TITLE,
+    )
+    expect(manualSection?.rows).toHaveLength(11)
+    expect(manualSection?.rows.at(-1)).toEqual([expect.stringContaining('12:00'), '111', 'repository_dispatch'])
+    expect(manualSection?.cellLinks).toBeUndefined()
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(Uint8Array.from(await generateRepositoryAuditReportExcel(props)).buffer)
+    expect(workbook.getWorksheet(MANUAL_DEPLOYMENTS_TITLE)?.getCell('B13').value).toBe('111')
+    expectManualNoticeFits(workbook)
+    expect((await generateRepositoryAuditReportPdf(props)).subarray(0, 5).toString()).toBe('%PDF-')
+  })
+
+  it('gives the application Excel notice enough height in both sheets', async () => {
+    const props = repositoryReportFixture()
+    const buffer = await generateAuditReportExcel({
+      ...props,
+      year: 2026,
+      repository: 'navikt/test',
+      reportData: {
+        deployments: [],
+        manualDeployments: [{ id: 101, date: '2026-01-15T11:00:00.000Z', triggerEvent: 'workflow_dispatch' }],
+        manual_approvals: [],
+        contributors: [],
+        reviewers: [],
+        legacy_count: 0,
+        deviations: [],
+        unverified_commit_deployments: [],
+        show_unverified_commits_note: false,
+        admin_resets: [],
+      },
+    })
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(Uint8Array.from(buffer).buffer)
+    expectManualNoticeFits(workbook)
+  })
+
   it('uses the Apply source ID in shared report sections and Excel while preserving legacy IDs', async () => {
     const props = repositoryReportFixture()
     props.reportData.deployments[0].naisDeploymentId = null

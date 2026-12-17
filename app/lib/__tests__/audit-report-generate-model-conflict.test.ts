@@ -6,8 +6,12 @@ const mocks = vi.hoisted(() => ({
   findJob: vi.fn(),
   process: vi.fn(),
   hasReport: vi.fn(),
+  hasManualDeployments: vi.fn(),
 }))
 
+vi.mock('~/db/audit-reports/manual-deployments.server', () => ({
+  hasManualReportDeployments: mocks.hasManualDeployments,
+}))
 vi.mock('~/db/report-jobs.server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('~/db/report-jobs.server')>()),
   createReportJob: mocks.createJob,
@@ -48,10 +52,24 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.findJob.mockResolvedValue(null)
   mocks.hasReport.mockResolvedValue(false)
+  mocks.hasManualDeployments.mockResolvedValue(false)
   mocks.process.mockResolvedValue(undefined)
 })
 
 describe('M2M report generation model conflicts', () => {
+  it('rejects a period with manually triggered deployments before a job can be created or resumed', async () => {
+    mocks.hasManualDeployments.mockResolvedValue(true)
+    const response = await generate().catch((error: unknown) => {
+      if (!(error instanceof Response)) throw error
+      return error
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: expect.stringContaining('signed-in user') })
+    expect(mocks.findJob).not.toHaveBeenCalled()
+    expect(mocks.createJob).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+  })
+
   it('returns the standard JSON 409 instead of a 500 for a cross-model job conflict', async () => {
     mocks.createJob.mockRejectedValue(new ReportJobModelConflictError())
     const response = await generate().catch((error: unknown) => {

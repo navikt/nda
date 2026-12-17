@@ -5,9 +5,11 @@ import { CURRENT_SCHEMA_VERSION } from '~/lib/verification/types'
 import { AUDIT_START_YEAR_FILTER } from '../audit-start-year'
 import { withTransaction } from '../connection.server'
 import { getStoredRepositoryDeliveryAssessments } from '../repository-delivery-assessments.server'
+import { MANUAL_REPORT_TRIGGER_JOIN, toManualReportDeployment } from './manual-deployments.server'
 
 interface DeploymentRow {
   id: number
+  manual_trigger_event?: string | null
   nais_deployment_id: string | null
   deployment_source_id: string | null
   title: string | null
@@ -66,8 +68,8 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
     if (app.environment_name !== 'prod-fss' && app.environment_name !== 'prod-gcp') {
       throw new Error('Repository audit reports require a production environment')
     }
-    const { rows } = await client.query<DeploymentRow>(
-      `SELECT d.id, d.nais_deployment_id, d.deployment_source_id, d.title, d.created_at, d.commit_sha, d.github_pr_number, d.deployer_username,
+    const { rows: allRows } = await client.query<DeploymentRow>(
+      `SELECT d.id, manual_trigger.event AS manual_trigger_event, d.nais_deployment_id, d.deployment_source_id, d.title, d.created_at, d.commit_sha, d.github_pr_number, d.deployer_username,
               d.repository_id, d.repository_code_delivery_id, d.trigger_url,
               r.github_repo_id, r.github_owner, r.github_repo_name, r.default_branch,
               d.detected_github_owner, d.detected_github_repo_name,
@@ -76,6 +78,7 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
        FROM deployments d
        JOIN monitored_applications ma ON ma.id = d.monitored_app_id
        LEFT JOIN repositories r ON r.id = d.repository_id
+       ${MANUAL_REPORT_TRIGGER_JOIN}
        LEFT JOIN LATERAL (
          SELECT id, status FROM application_repositories
          WHERE monitored_app_id = d.monitored_app_id AND github_repo_id = r.github_repo_id
@@ -89,6 +92,8 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
        ORDER BY d.created_at ASC, d.id ASC`,
       [monitoredAppId, periodStart, periodEnd],
     )
+    const manualDeployments = allRows.flatMap(toManualReportDeployment)
+    const rows = allRows.filter((row) => !row.manual_trigger_event)
     const deploymentIds = rows.map((row) => row.id)
     const goalLinksByDeployment = new Map<number, RepositoryAuditReportData['deployments'][number]['goalLinks']>()
     if (deploymentIds.length > 0) {
@@ -167,7 +172,9 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
        JOIN deployments d ON d.id = dd.deployment_id
        JOIN monitored_applications ma ON ma.id = d.monitored_app_id
        LEFT JOIN repositories r ON r.id = d.repository_id
+       ${MANUAL_REPORT_TRIGGER_JOIN}
        WHERE d.monitored_app_id = $1
+         AND manual_trigger.event IS NULL
          AND dd.created_at >= $2 AND dd.created_at < $3::timestamptz + interval '1 millisecond'
          AND ${AUDIT_START_YEAR_FILTER}
        ORDER BY dd.created_at ASC, dd.id ASC`,
@@ -257,6 +264,7 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
       workflowSources.set(row.id, source)
     }
     const report: RepositoryAuditReportData = {
+      ...(manualDeployments.length ? { manualDeployments } : {}),
       schemaVersion: 2,
       verificationSchemaVersion: CURRENT_SCHEMA_VERSION,
       assessmentModel: 'repository',
