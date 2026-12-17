@@ -268,6 +268,7 @@ export function buildReportData(rawData: Awaited<ReturnType<typeof getAuditRepor
 
   return {
     deployments: deploymentEntries,
+    ...(rawData.manualDeployments?.length ? { manualDeployments: rawData.manualDeployments } : {}),
     manual_approvals: manualApprovalEntries,
     contributors,
     reviewers,

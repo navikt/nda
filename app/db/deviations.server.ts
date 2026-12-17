@@ -1,4 +1,5 @@
 import type { DeviationFollowUpRole, DeviationIntent, DeviationSeverity } from '~/lib/deviation-constants'
+import { MANUAL_REPORT_TRIGGER_JOIN } from './audit-reports/manual-deployments.server'
 import { AUDIT_START_YEAR_FILTER } from './audit-start-year'
 import { query } from './connection.server'
 
@@ -106,6 +107,7 @@ export async function getDeviationsForPeriod(
   monitoredAppId: number,
   startDate: Date,
   endDate: Date,
+  options?: { excludeManualDeployments: boolean },
 ): Promise<DeploymentDeviationWithContext[]> {
   const result = await query<DeploymentDeviationWithContext>(
     `SELECT dd.*, d.commit_sha, d.title, d.created_at AS deploy_started_at,
@@ -113,8 +115,10 @@ export async function getDeviationsForPeriod(
      FROM deployment_deviations dd
      JOIN deployments d ON dd.deployment_id = d.id
      JOIN monitored_applications ma ON d.monitored_app_id = ma.id
+     ${options?.excludeManualDeployments ? `LEFT JOIN repositories r ON r.id = d.repository_id ${MANUAL_REPORT_TRIGGER_JOIN}` : ''}
      WHERE d.monitored_app_id = $1 AND dd.created_at >= $2 AND dd.created_at < $3::timestamptz + interval '1 millisecond'
        AND ${AUDIT_START_YEAR_FILTER}
+       ${options?.excludeManualDeployments ? 'AND manual_trigger.event IS NULL' : ''}
      ORDER BY dd.created_at ASC`,
     [monitoredAppId, startDate, endDate],
   )

@@ -214,8 +214,8 @@ export default function AppAdmin({ loaderData, actionData }: Route.ComponentProp
                 Leveranserapport
               </Heading>
               <BodyShort textColor="subtle" size="small">
-                Generer leveranserapport for revisjon. Rapporten dokumenterer four-eyes-prinsippet for alle deployments
-                i valgt periode.
+                Generer leveranserapport for revisjon. Rapporten viser hva NDA har verifisert i valgt periode, og lister
+                eventuelle manuelt triggede leveranser separat.
               </BodyShort>
             </div>
 
@@ -228,6 +228,8 @@ export default function AppAdmin({ loaderData, actionData }: Route.ComponentProp
               repositoryReadiness={actionData?.repositoryReadiness}
               readinessAssessmentModel={actionData?.readinessAssessmentModel}
               readinessPeriodKey={readinessPeriodKey}
+              manualPreviewBasis={actionData?.manualPreviewBasis}
+              manualAcceptanceError={actionData?.manualAcceptanceError}
               readinessUserMappings={readinessUserMappings}
               isCheckingReadiness={isSubmitting && navigation.formData?.get('action') === 'check_readiness'}
               isGeneratingReport={isSubmitting && navigation.formData?.get('action') === 'generate_report'}

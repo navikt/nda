@@ -1,3 +1,4 @@
+import type { ManualReportData } from './audit-report-manual-deployments'
 import type { RepositoryDeliveryApprovalAssessment } from './repository-code-delivery/approval-assessment'
 import type {
   assessRepositoryDeliveryInterval,
@@ -71,7 +72,7 @@ interface RepositoryAuditDelivery {
   }>
 }
 
-export interface RepositoryAuditReportData {
+export interface RepositoryAuditReportData extends ManualReportData {
   schemaVersion: 2
   verificationSchemaVersion: number
   assessmentModel: 'repository'
@@ -154,8 +155,9 @@ export function assessRepositoryAuditReadiness(data: RepositoryAuditReportData) 
   })
   return {
     isReady: deployments.every((deployment) => deployment.blockers.length === 0),
-    noDeployments: deployments.length === 0,
-    totalDeployments: deployments.length,
+    noDeployments: deployments.length + (data.manualDeployments?.length ?? 0) === 0,
+    totalDeployments: deployments.length + (data.manualDeployments?.length ?? 0),
+    manualDeployments: data.manualDeployments ?? [],
     deployments,
   }
 }

@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs'
 import { addIntroRow, applyDataRow, applyHeaderRow } from './audit-report-excel/sheet-helpers.server'
+import { MANUAL_DEPLOYMENTS_NOTICE } from './audit-report-manual-deployments'
 import {
   buildRepositoryReportSections,
   buildRepositoryReportSummary,
@@ -11,7 +12,7 @@ import {
   type RepositoryReportSummary,
 } from './repository-audit-report-output'
 
-function addSummarySheet(workbook: ExcelJS.Workbook, summary: RepositoryReportSummary) {
+function addSummarySheet(workbook: ExcelJS.Workbook, summary: RepositoryReportSummary, hasManualDeployments: boolean) {
   const sheet = workbook.addWorksheet('Sammendrag')
   sheet.columns = [{ width: 34 }, { width: 84 }]
   const title = sheet.addRow(['RAPPORT OM ETTERLEVELSE — Leveranser'])
@@ -34,6 +35,7 @@ function addSummarySheet(workbook: ExcelJS.Workbook, summary: RepositoryReportSu
     row.getCell(1).font = { bold: true }
     applyDataRow(row)
   }
+  if (hasManualDeployments) addIntroRow(sheet, `Forbehold: ${MANUAL_DEPLOYMENTS_NOTICE}`, 2)
 }
 
 export async function generateRepositoryAuditReportExcel(props: RepositoryReportOutputProps): Promise<Buffer> {
@@ -41,7 +43,7 @@ export async function generateRepositoryAuditReportExcel(props: RepositoryReport
   workbook.creator = 'Deployment Audit System'
   workbook.created = props.generatedAt
   const summary = buildRepositoryReportSummary(props)
-  addSummarySheet(workbook, summary)
+  addSummarySheet(workbook, summary, Boolean(props.reportData.manualDeployments?.length))
   for (const section of filterRepositoryReportSectionsForExport(buildRepositoryReportSections(props, summary)).filter(
     (item) => item.title !== 'Sammendrag',
   )) {

@@ -1,5 +1,6 @@
 import { Document, Link, Page, renderToBuffer, Text, View } from '@react-pdf/renderer'
 import { registerAuditReportFonts } from './audit-report-pdf/fonts'
+import { ManualDeploymentReportNotice, ManualDeploymentReportPage } from './audit-report-pdf/manual-deployments'
 import { styles } from './audit-report-pdf/styles'
 import {
   buildRepositoryDeploymentApproval,
@@ -57,6 +58,7 @@ function CoverPage({
   summary: ReturnType<typeof buildRepositoryReportSummary>
 }) {
   const { reportData } = props
+  const hasManualDeployments = Boolean(reportData.manualDeployments?.length)
   const metadata = new Map(summary.metadata)
 
   return (
@@ -84,13 +86,14 @@ function CoverPage({
         <Text style={styles.summaryTitle}>Sammendrag</Text>
         {summary.values.map(([label, value]) => (
           <View key={label} style={styles.summaryRow}>
-            <Text style={label === 'Status' ? styles.statusApproved : styles.summaryLabel}>
+            <Text style={label === 'Status' && !hasManualDeployments ? styles.statusApproved : styles.summaryLabel}>
               {label === 'Status' ? value : `${label}:`}
             </Text>
             {label !== 'Status' && <Text style={styles.summaryValue}>{value}</Text>}
           </View>
         ))}
       </View>
+      {hasManualDeployments && <ManualDeploymentReportNotice />}
       <View style={styles.methodologyBox}>
         <Text style={styles.methodologyTitle}>Om rapporten</Text>
         <Text style={styles.methodologyText}>{REPOSITORY_REPORT_INTRO}</Text>
@@ -108,7 +111,7 @@ function CoverPage({
           </View>
         ))}
       </View>
-      {reportData.deployments.length === 0 && (
+      {reportData.deployments.length === 0 && !hasManualDeployments && (
         <View style={styles.noticeBox}>
           <Text style={styles.noticeTitle}>Ingen deployments i perioden</Text>
           <Text style={styles.noticeText}>
@@ -164,9 +167,9 @@ function MethodologyPage({ props }: { props: RepositoryReportOutputProps }) {
         <View style={styles.methodologyBox}>
           <Text style={styles.methodologyTitle}>D. Deploymentkilde og repositorytillatelse</Text>
           <Text style={styles.methodologyText}>
-            Workflowens repository, branch, trigger, run og snapshot må samsvare med deploymentet. Repositoryet må være
-            tillatt for applikasjonen, og deploymentet må komme fra default branch. Ukjent eller avvikende kildegrunnlag
-            blokkerer rapportgenerering.
+            For leveranser som vurderes av NDA, må workflowens repository, branch, trigger, run og snapshot samsvare med
+            deploymentet. Repositoryet må være tillatt for applikasjonen, og deploymentet må komme fra default branch.
+            Ukjent eller avvikende kildegrunnlag blokkerer rapportgenerering for disse leveransene.
           </Text>
         </View>
         {testRequirement !== 'none' && (
@@ -485,6 +488,9 @@ function createRepositoryAuditReportDocument(
   return (
     <Document title={`Repositorybasert leveranserapport – ${props.appName}`} author="Deployment Audit System">
       <CoverPage props={props} summary={summary} />
+      {props.reportData.manualDeployments?.length ? (
+        <ManualDeploymentReportPage deployments={props.reportData.manualDeployments} />
+      ) : null}
       <MethodologyPage props={props} />
       <VerificationPage props={props} />
       <DataSourcesPage props={props} />

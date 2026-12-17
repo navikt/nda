@@ -7,11 +7,20 @@ import {
   addUnverifiedCommitsSheet,
 } from '~/lib/audit-report-excel/detail-sheets.server'
 import {
+  addIntroRow,
   applyDataRow,
   applyHeaderRow,
   formatDateTime,
   setDeploymentIdLink,
 } from '~/lib/audit-report-excel/sheet-helpers.server'
+import {
+  MANUAL_DEPLOYMENTS_COUNT_LABEL,
+  MANUAL_DEPLOYMENTS_HEADERS,
+  MANUAL_DEPLOYMENTS_NOTICE,
+  MANUAL_DEPLOYMENTS_STATUS,
+  MANUAL_DEPLOYMENTS_TITLE,
+  manualDeploymentRows,
+} from '~/lib/audit-report-manual-deployments'
 import { formatPercentages } from '~/lib/format-percentages'
 
 interface AuditReportExcelProps {
@@ -85,23 +94,25 @@ function addSammendragSheet(workbook: ExcelJS.Workbook, props: AuditReportExcelP
   summaryTitle.font = { bold: true, size: 14 }
   sheet.mergeCells(summaryTitle.number, 1, summaryTitle.number, 2)
 
-  const totalDeployments = reportData.deployments.length
+  const manualCount = reportData.manualDeployments?.length ?? 0
+  const totalDeployments = reportData.deployments.length + manualCount
   const prApprovedCount = reportData.deployments.filter((d) => d.method === 'pr').length
   const manuallyApprovedCount = reportData.deployments.filter((d) => d.method === 'manual').length
   const baselineCount = reportData.deployments.filter((d) => d.method === 'baseline').length
   const legacyCount = reportData.legacy_count || 0
   const unverifiableCount = reportData.unverifiable_count || 0
   const [prDisplay, manualDisplay, baselineDisplay, legacyDisplay, unverifiableDisplay] = formatPercentages(
-    [prApprovedCount, manuallyApprovedCount, baselineCount, legacyCount, unverifiableCount],
+    [prApprovedCount, manuallyApprovedCount, baselineCount, legacyCount, unverifiableCount, manualCount],
     totalDeployments,
   )
 
   const summaryRows: [string, string][] = [
-    ['Status', '✓ GODKJENT'],
+    ['Status', manualCount ? MANUAL_DEPLOYMENTS_STATUS : '✓ GODKJENT'],
     ['Totalt antall deployments', String(totalDeployments)],
     ['Via Pull Request', `${prApprovedCount} (${prDisplay}%)`],
     ['Manuelt godkjent', `${manuallyApprovedCount} (${manualDisplay}%)`],
   ]
+  if (manualCount) summaryRows.splice(2, 0, [MANUAL_DEPLOYMENTS_COUNT_LABEL, String(manualCount)])
   if (baselineCount > 0) {
     summaryRows.push(['Baseline', `${baselineCount} (${baselineDisplay}%)`])
   }
@@ -121,7 +132,9 @@ function addSammendragSheet(workbook: ExcelJS.Workbook, props: AuditReportExcelP
     row.getCell(1).font = { bold: true }
   }
 
-  if (totalDeployments === 0) {
+  if (manualCount) {
+    addIntroRow(sheet, `Forbehold: ${MANUAL_DEPLOYMENTS_NOTICE}`, 2)
+  } else if (totalDeployments === 0) {
     sheet.addRow([])
     const noteTitle = sheet.addRow(['Ingen deployments i perioden'])
     noteTitle.font = { bold: true, size: 11 }
@@ -231,6 +244,15 @@ export async function generateAuditReportExcel(props: AuditReportExcelProps): Pr
   workbook.created = props.generatedAt
 
   addSammendragSheet(workbook, props)
+  if (props.reportData.manualDeployments?.length) {
+    const sheet = workbook.addWorksheet(MANUAL_DEPLOYMENTS_TITLE)
+    sheet.columns = [{ width: 25 }, { width: 23 }, { width: 29 }]
+    addIntroRow(sheet, MANUAL_DEPLOYMENTS_NOTICE, 3)
+    applyHeaderRow(sheet, sheet.addRow(MANUAL_DEPLOYMENTS_HEADERS))
+    for (const row of manualDeploymentRows(props.reportData.manualDeployments)) applyDataRow(sheet.addRow(row))
+    sheet.autoFilter = 'A2:C2'
+    sheet.views = [{ state: 'frozen', ySplit: 2 }]
+  }
   addDeploymentsSheet(
     workbook,
     props.reportData.deployments,

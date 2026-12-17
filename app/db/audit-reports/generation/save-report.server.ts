@@ -104,7 +104,7 @@ export async function saveAuditReport(params: {
         periodLabel,
         toDateString(periodStart),
         toDateString(periodEnd),
-        reportData.deployments.length,
+        reportData.deployments.length + (reportData.manualDeployments?.length ?? 0),
         prApprovedCount,
         manuallyApprovedCount,
         applicationData?.contributors.length ??

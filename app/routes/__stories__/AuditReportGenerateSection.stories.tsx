@@ -27,6 +27,7 @@ export const RepositoryReady: Story = {
       isReady: true,
       noDeployments: false,
       totalDeployments: 2,
+      manualDeployments: [],
       deployments: [
         { deploymentId: 1, blockers: [] },
         { deploymentId: 2, blockers: [] },
@@ -44,6 +45,7 @@ export const RepositoryBlocked: Story = {
       isReady: false,
       noDeployments: false,
       totalDeployments: 1,
+      manualDeployments: [],
       deployments: [{ deploymentId: 1, blockers: ['unauthorized_repository', 'unknown_trigger', 'baseline_required'] }],
     },
   },
@@ -62,7 +64,6 @@ const readyReadiness: AuditReadinessCheck = {
   missing_approver_count: 0,
   missing_approver_deployments: [],
   manual_trigger_count: 0,
-  manual_trigger_deployments: [],
 }
 
 const notReadyReadiness: AuditReadinessCheck = {
@@ -115,14 +116,11 @@ const notReadyReadiness: AuditReadinessCheck = {
     },
   ],
   manual_trigger_count: 1,
-  manual_trigger_deployments: [
+  manualDeployments: [
     {
       id: 301,
-      created_at: new Date('2025-09-05'),
-      commit_sha: 'pqr6789012345',
-      deployer_username: 'raskelv',
-      four_eyes_status: 'approved',
-      trigger_event: 'workflow_dispatch',
+      date: '2025-09-05T00:00:00.000Z',
+      triggerEvent: 'workflow_dispatch',
     },
   ],
 }
@@ -164,6 +162,18 @@ export const KlarForRapport: Story = {
   },
 }
 
+export const KlarMedForbehold: Story = {
+  args: {
+    ...KlarForRapport.args,
+    readinessData: {
+      ...readyReadiness,
+      manual_trigger_count: 1,
+      manualDeployments: [{ id: 301, date: '2025-09-05T00:00:00.000Z', triggerEvent: 'workflow_dispatch' }],
+    },
+    manualPreviewBasis: 'example-preview',
+  },
+}
+
 const noDeploymentsReadiness: AuditReadinessCheck = {
   is_ready: true,
   no_deployments: true,
@@ -177,7 +187,6 @@ const noDeploymentsReadiness: AuditReadinessCheck = {
   missing_approver_count: 0,
   missing_approver_deployments: [],
   manual_trigger_count: 0,
-  manual_trigger_deployments: [],
 }
 
 export const KlarForNullrapport: Story = {
