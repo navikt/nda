@@ -206,7 +206,7 @@ export async function getAuditReportData(
      ) latest_apply_verification ON d.deployment_source = 'nais_apply'
      WHERE d.monitored_app_id = $1
        AND d.created_at >= $2
-       AND d.created_at <= $3
+       AND d.created_at < $3::timestamptz + interval '1 millisecond'
        AND ma.environment_name IN ('prod-fss', 'prod-gcp')
        AND ${AUDIT_START_YEAR_FILTER}
      ORDER BY d.created_at ASC`,
@@ -306,7 +306,7 @@ export async function getAuditReportData(
      JOIN deployments d ON d.id = dsh.deployment_id
      WHERE d.monitored_app_id = $1
        AND dsh.change_source = 'admin_reset'
-       AND dsh.created_at >= $2 AND dsh.created_at <= $3
+       AND dsh.created_at >= $2 AND dsh.created_at < $3::timestamptz + interval '1 millisecond'
      ORDER BY dsh.created_at ASC`,
     [monitoredAppId, startDate, endDate],
   )

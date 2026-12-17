@@ -508,7 +508,10 @@ components:
           type: string
           example: AUDIT-2025-myapp-prod-a1b2c3d4-1a2b3c4d5e6f
         periodType:
-          $ref: '#/components/schemas/ReportPeriodType'
+          anyOf:
+            - $ref: '#/components/schemas/ReportPeriodType'
+            - const: custom
+          description: A `custom` report was generated in the admin UI and may begin or end mid-month.
         periodLabel:
           type: string
           description: Human-readable period label.

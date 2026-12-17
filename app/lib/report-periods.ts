@@ -1,5 +1,5 @@
 import type { AuditReportAssessmentModel } from './audit-report-model'
-import { toDateString } from './date-utils'
+import { endOfDay, parseLocalDate, toDateString } from './date-utils'
 
 export type ReportPeriodType = 'yearly' | 'tertiary' | 'quarterly' | 'monthly' | 'custom'
 
@@ -148,11 +148,22 @@ export const REPORT_PERIOD_TYPE_LABELS: Record<ReportPeriodType, string> = {
   custom: 'Egendefinert',
 }
 
+export function getReportCalendarDate(referenceDate = new Date()): Date {
+  const date = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Oslo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(referenceDate)
+  return parseLocalDate(date)
+}
+
 export function buildCustomPeriod(
   startYear: number,
   startMonthIndex: number,
   endYear: number,
   endMonthIndex: number,
+  referenceDate = new Date(),
 ): ReportPeriod | null {
   if (
     !Number.isInteger(startYear) ||
@@ -170,7 +181,7 @@ export function buildCustomPeriod(
   const endDate = new Date(endYear, endMonthIndex + 1, 0, 23, 59, 59, 999)
 
   if (startDate > new Date(endYear, endMonthIndex, 1)) return null
-  if (endDate >= new Date()) return null
+  if (endDate >= getReportCalendarDate(referenceDate)) return null
 
   const sameYear = startYear === endYear
   const sameMonth = sameYear && startMonthIndex === endMonthIndex
@@ -191,6 +202,31 @@ export function buildCustomPeriod(
     startDate,
     endDate,
   }
+}
+
+export function buildCustomDatePeriod(start: Date, end: Date, referenceDate = new Date()): ReportPeriod | null {
+  const startDate = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+  const endDate = endOfDay(end)
+  if (!(startDate <= endDate && endDate < getReportCalendarDate(referenceDate))) return null
+
+  const year = startDate.getFullYear()
+  const endYear = endDate.getFullYear()
+  const endMonth = endDate.getMonth()
+  if (coversWholeCalendarMonths(startDate, endDate)) {
+    return buildCustomPeriod(year, startDate.getMonth(), endYear, endMonth, referenceDate)
+  }
+
+  return {
+    type: 'custom',
+    label: `${toDateString(startDate)} - ${toDateString(endDate)}`,
+    year,
+    startDate,
+    endDate,
+  }
+}
+
+export function coversWholeCalendarMonths(start: Date, end: Date): boolean {
+  return start.getDate() === 1 && end.getDate() === new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate()
 }
 
 export function resolvePeriod(

@@ -645,24 +645,43 @@ describe('admin actions - audit report scope validation', () => {
     expect(toDateString(createJobEnd)).toBe('2025-12-31')
   })
 
-  it('rejects a custom period that does not cover whole calendar months', async () => {
+  it('uses the same exact custom dates for repository readiness and report generation', async () => {
+    const readiness = { isReady: true, noDeployments: false, totalDeployments: 1, deployments: [] }
+    mockGetRepositoryAuditReportData.mockClear()
+    mockGetRepositoryAuditReportData.mockResolvedValue({ readiness })
+    mockHasActiveReportForPeriod.mockResolvedValue(false)
+    mockCreateReportJob.mockResolvedValue({ created: true, jobId: 'repository-job', status: 'pending' })
     const action = await getAction()
 
-    const result = await action({
-      request: buildRequest({
-        action: 'generate_report',
-        app_id: '42',
-        period_type: 'custom',
-        period_label: 'Egendefinert',
-        period_start: '2025-01-05',
-        period_end: '2025-01-31',
-        year: '2025',
-      }),
-      params: {},
+    const fields = {
+      app_id: '42',
+      assessment_model: 'repository',
+      period_type: 'custom',
+      period_start: '2025-01-05',
+      period_end: '2025-01-16',
+    }
+    const checked = await action({ request: buildRequest({ ...fields, action: 'check_readiness' }), params: {} })
+    expect(checked).toMatchObject({
+      repositoryReadiness: readiness,
+      readinessPeriodKey: 'custom:2025-01-05:2025-01-16',
     })
 
-    expect(result).toEqual({ error: 'Egendefinert periode må dekke hele kalendermåneder' })
-    expect(mockCheckAuditReadiness).not.toHaveBeenCalled()
-    expect(mockCreateReportJob).not.toHaveBeenCalled()
+    const generated = await action({ request: buildRequest({ ...fields, action: 'generate_report' }), params: {} })
+    expect(generated).toEqual({ jobStarted: 'repository-job', jobAssessmentModel: 'repository' })
+    const start = new Date(2025, 0, 5)
+    const end = new Date(2025, 0, 16, 23, 59, 59, 999)
+    expect(mockGetRepositoryAuditReportData.mock.calls).toEqual([
+      [42, start, end],
+      [42, start, end],
+    ])
+    expect(mockCreateReportJob).toHaveBeenCalledWith(
+      42,
+      2025,
+      'custom',
+      '2025-01-05 - 2025-01-16',
+      start,
+      end,
+      'repository',
+    )
   })
 })

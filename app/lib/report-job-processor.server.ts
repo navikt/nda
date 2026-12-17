@@ -11,7 +11,7 @@ import { generateAuditReportExcel } from '~/lib/audit-report-excel.server'
 import type { AuditReportAssessmentModel } from '~/lib/audit-report-model'
 import { generateAuditReportPdf } from '~/lib/audit-report-pdf'
 import { logger } from '~/lib/logger.server'
-import type { ReportPeriodType } from '~/lib/report-periods'
+import { coversWholeCalendarMonths, type ReportPeriodType } from '~/lib/report-periods'
 import { generateRepositoryAuditReportExcel } from '~/lib/repository-audit-report-excel.server'
 import { generateRepositoryAuditReportPdf } from '~/lib/repository-audit-report-pdf'
 
@@ -80,7 +80,8 @@ export async function processReportJobAsync(params: ReportJobParams) {
       teamSlug: report.team_slug,
       environmentName: report.environment_name,
       year: report.year,
-      periodLabel: report.period_label,
+      periodLabel:
+        periodType === 'custom' && !coversWholeCalendarMonths(periodStart, periodEnd) ? undefined : report.period_label,
       periodStart: new Date(report.period_start),
       periodEnd: new Date(report.period_end),
       contentHash: report.content_hash,

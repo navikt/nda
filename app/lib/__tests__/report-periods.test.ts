@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { toDateString } from '../date-utils'
 import {
+  buildCustomDatePeriod,
   buildCustomPeriod,
   findExistingReportForPeriod,
   generateReportId,
@@ -9,6 +10,28 @@ import {
   type ReportPeriod,
   resolvePeriod,
 } from '../report-periods'
+
+describe('buildCustomDatePeriod', () => {
+  const referenceDate = new Date('2026-12-16T23:30:00Z')
+
+  it('includes a single completed day in Oslo even if UTC still shows that day', () => {
+    const date = new Date(2026, 11, 16)
+    expect(buildCustomDatePeriod(date, date, referenceDate)).toEqual({
+      type: 'custom',
+      label: '2026-12-16 - 2026-12-16',
+      year: 2026,
+      startDate: date,
+      endDate: new Date(2026, 11, 16, 23, 59, 59, 999),
+    })
+    expect(buildCustomDatePeriod(date, new Date(2026, 11, 17), referenceDate)).toBeNull()
+  })
+
+  it('resolves a whole-month date selection to the same period as the month selector', () => {
+    expect(buildCustomDatePeriod(new Date(2025, 11, 1), new Date(2026, 0, 31), referenceDate)).toEqual(
+      buildCustomPeriod(2025, 11, 2026, 0, referenceDate),
+    )
+  })
+})
 
 describe('getCompletedPeriods', () => {
   describe('yearly', () => {

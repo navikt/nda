@@ -68,7 +68,7 @@ export async function checkAuditReadiness(
      JOIN monitored_applications ma ON d.monitored_app_id = ma.id
      WHERE d.monitored_app_id = $1
        AND d.created_at >= $2
-       AND d.created_at <= $3
+       AND d.created_at < $3::timestamptz + interval '1 millisecond'
        AND ma.environment_name IN ('prod-fss', 'prod-gcp')
        AND ${AUDIT_START_YEAR_FILTER}
      ORDER BY d.created_at ASC`,

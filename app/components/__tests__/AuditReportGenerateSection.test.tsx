@@ -40,6 +40,12 @@ describe('report model selection', () => {
     vi.useRealTimers()
   })
 
+  it('offers calendar months and exact dates as separate custom choices', () => {
+    const markup = render()
+    expect(markup).toContain('Egendefinert (måneder)')
+    expect(markup).toContain('Egendefinert (datoer)')
+  })
+
   it('offers repository generation only for readiness from the same model and period', () => {
     expect(render()).toContain('value="generate_report"')
     expect(render({ readinessAssessmentModel: 'application' })).not.toContain('value="generate_report"')

@@ -84,7 +84,7 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
          ORDER BY created_at DESC, id DESC LIMIT 1
        ) ar ON true
        LEFT JOIN repository_code_deliveries cd ON cd.id = d.repository_code_delivery_id
-       WHERE d.monitored_app_id = $1 AND d.created_at >= $2 AND d.created_at <= $3
+       WHERE d.monitored_app_id = $1 AND d.created_at >= $2 AND d.created_at < $3::timestamptz + interval '1 millisecond'
          AND ${AUDIT_START_YEAR_FILTER}
        ORDER BY d.created_at ASC, d.id ASC`,
       [monitoredAppId, periodStart, periodEnd],
@@ -168,7 +168,7 @@ export async function getRepositoryAuditReportData(monitoredAppId: number, perio
        JOIN monitored_applications ma ON ma.id = d.monitored_app_id
        LEFT JOIN repositories r ON r.id = d.repository_id
        WHERE d.monitored_app_id = $1
-         AND dd.created_at >= $2 AND dd.created_at <= $3
+         AND dd.created_at >= $2 AND dd.created_at < $3::timestamptz + interval '1 millisecond'
          AND ${AUDIT_START_YEAR_FILTER}
        ORDER BY dd.created_at ASC, dd.id ASC`,
       [monitoredAppId, periodStart, periodEnd],
