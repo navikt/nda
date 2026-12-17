@@ -1,3 +1,6 @@
+// @vitest-environment happy-dom
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render as renderInDom, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +12,7 @@ import {
 } from '~/routes/__stories__/AuditReportGenerateSection.stories'
 import { AuditReportGenerateSection } from '../AuditReportGenerateSection'
 
-function render(extra: Partial<Parameters<typeof AuditReportGenerateSection>[0]> = {}) {
+function reportSection(extra: Partial<Parameters<typeof AuditReportGenerateSection>[0]> = {}) {
   const router = createMemoryRouter([
     {
       path: '*',
@@ -28,7 +31,11 @@ function render(extra: Partial<Parameters<typeof AuditReportGenerateSection>[0]>
       ),
     },
   ])
-  return renderToStaticMarkup(<RouterProvider router={router} />)
+  return <RouterProvider router={router} />
+}
+
+function render(extra?: Parameters<typeof reportSection>[0]) {
+  return renderToStaticMarkup(reportSection(extra))
 }
 
 describe('report model selection', () => {
@@ -38,6 +45,7 @@ describe('report model selection', () => {
   })
 
   afterEach(() => {
+    cleanup()
     vi.useRealTimers()
   })
 
@@ -80,10 +88,50 @@ describe('report model selection', () => {
     }
     const markup = render(args)
     expect(markup).toContain('Rapporten vil inneholde 1 manuelt trigget leveranse')
+    expect(markup).toContain(
+      'Jeg godtar at rapporten merkes «Med forbehold» fordi NDA ikke har verifisert eller godkjent de manuelt triggede leveransene i listen.',
+    )
     const checkbox = markup.match(/<input[^>]*name="accept_manual_deployments"[^>]*>/)?.[0]
     expect(checkbox).toBeDefined()
     expect(checkbox).not.toContain('checked')
     expect(render({ ...args, readinessPeriodKey: 'yearly:2024-01-01' })).not.toContain('accept_manual_deployments')
+  })
+
+  it.each(['Generer rapport', 'Erstatt rapport'])('requires manual acceptance for %s', (label) => {
+    const isReplacement = label === 'Erstatt rapport'
+    renderInDom(
+      reportSection({
+        ...KlarMedForbehold.args,
+        initialAssessmentModel: 'application',
+        readinessAssessmentModel: 'application',
+        auditReports: isReplacement ? ErstattRapport.args?.auditReports : [],
+      }),
+    )
+    const button = screen.getByRole('button', { name: label })
+    const checkbox = screen.getByRole('checkbox', { name: /Jeg godtar/ })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('data-variant', 'secondary')
+    expect(button).toHaveAttribute('data-color', 'neutral')
+
+    if (isReplacement) {
+      fireEvent.click(checkbox)
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('data-variant', 'secondary')
+      fireEvent.click(checkbox)
+      fireEvent.change(screen.getByRole('textbox', { name: 'Begrunnelse for ny rapport' }), {
+        target: { value: 'Oppdaterer rapporten' },
+      })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('data-variant', 'secondary')
+    }
+
+    fireEvent.click(checkbox)
+    expect(button).toBeEnabled()
+    expect(button).toHaveAttribute('data-variant', 'primary')
+    expect(button).not.toHaveAttribute('data-color', 'neutral')
+    fireEvent.click(checkbox)
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('data-variant', 'secondary')
   })
 
   it('shows every manual deployment before asking for acceptance', () => {
