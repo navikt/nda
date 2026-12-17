@@ -1,7 +1,11 @@
+import type { AuditReportAssessmentModel } from './audit-report-model'
+import { ndaDeploymentUrl } from './audit-report-texts'
+
 export interface ManualReportDeployment {
   id: number
   date: string
   triggerEvent: string
+  githubRunUrl?: string
 }
 
 export interface ManualDeploymentAcceptance {
@@ -25,7 +29,12 @@ export const MANUAL_DEPLOYMENTS_CONFIRMATION =
 export const MANUAL_DEPLOYMENTS_CONFIRMATION_ERROR = 'Bekreft at du aksepterer forbeholdet før du genererer rapporten.'
 export const MANUAL_DEPLOYMENTS_BASIS_ERROR =
   'Grunnlaget for de manuelt triggede leveransene har endret seg. Kontroller grunnlaget og bekreft på nytt.'
-export const MANUAL_DEPLOYMENTS_HEADERS = ['Tidspunkt (norsk tid)', 'Deployment-ID i NDA', 'Registrert GitHub-hendelse']
+const MANUAL_DEPLOYMENTS_HEADERS = [
+  'Tidspunkt (norsk tid)',
+  'Deployment-ID i NDA',
+  'Registrert GitHub-hendelse',
+  'GitHub Actions',
+]
 
 const manualDeploymentDate = new Intl.DateTimeFormat('nb-NO', {
   dateStyle: 'short',
@@ -39,4 +48,20 @@ export function manualDeploymentRows(deployments: ManualReportDeployment[]): str
     String(id),
     triggerEvent,
   ])
+}
+
+export function buildManualDeploymentTable(
+  deployments: ManualReportDeployment[],
+  { teamSlug, environmentName, appName }: { teamSlug: string; environmentName: string; appName: string },
+  model: AuditReportAssessmentModel = 'application',
+) {
+  const rows = manualDeploymentRows(deployments)
+  const cellLinks: Record<number, Record<number, string>> = {}
+  for (const [index, { id, githubRunUrl }] of deployments.entries()) {
+    const ndaUrl = ndaDeploymentUrl(teamSlug, environmentName, appName, id)
+    cellLinks[index] = { 1: model === 'repository' ? `${ndaUrl}?view=repository` : ndaUrl }
+    if (githubRunUrl) cellLinks[index][3] = githubRunUrl
+    rows[index].push(githubRunUrl ? 'Åpne kjøringen' : '')
+  }
+  return { title: MANUAL_DEPLOYMENTS_TITLE, headers: MANUAL_DEPLOYMENTS_HEADERS, rows, cellLinks }
 }

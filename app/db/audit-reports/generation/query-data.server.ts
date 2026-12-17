@@ -67,10 +67,13 @@ export async function getAuditReportData(
   }
   const app = appResult.rows[0]
 
-  const deploymentsResult = await pool.query<AuditDeploymentRow & { manual_trigger_event: string | null }>(
+  const deploymentsResult = await pool.query<
+    AuditDeploymentRow & { manual_trigger_event: string | null; trigger_url: string | null }
+  >(
     `SELECT 
        d.id,
        manual_trigger.event AS manual_trigger_event,
+       d.trigger_url,
        d.nais_deployment_id,
        d.deployment_source,
        d.deployment_source_id,

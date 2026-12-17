@@ -274,13 +274,16 @@ describe('missing approver detection — checkAuditReadiness', () => {
   ])('recognizes $event based on the raw snapshot without repository_id or trigger config', async (options) => {
     const { appId, deploymentId } = await seedSnapshotOnlyDeployment(options)
     const manualDeployments = [{ id: deploymentId, date: IN_PERIOD.toISOString(), triggerEvent: options.event }]
+    const reportDeployments = [
+      { ...manualDeployments[0], githubRunUrl: 'https://github.com/navikt/snapshot-app/actions/runs/42/attempts/2' },
+    ]
     expect(await hasManualReportDeployments(appId, PERIOD_START, PERIOD_END)).toBe(true)
     const readiness = await checkAuditReadiness(appId, PERIOD_START, PERIOD_END)
     expect(readiness).toMatchObject({ is_ready: true, manualDeployments, manual_trigger_count: 1 })
     const applicationReport = buildReportData(await getAuditReportData(appId, PERIOD_START, PERIOD_END))
-    expect(applicationReport).toMatchObject({ deployments: [], manualDeployments })
+    expect(applicationReport).toMatchObject({ deployments: [], manualDeployments: reportDeployments })
     const repositoryReport = await getRepositoryAuditReportData(appId, PERIOD_START, PERIOD_END)
-    expect(repositoryReport.reportData).toMatchObject({ deployments: [], manualDeployments })
+    expect(repositoryReport.reportData).toMatchObject({ deployments: [], manualDeployments: reportDeployments })
   })
 
   it('uses the explicit repository identity even if the repository name has been reused', async () => {

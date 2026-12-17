@@ -1,4 +1,5 @@
 import { Document, Link, Page, renderToBuffer, Text, View } from '@react-pdf/renderer'
+import { buildManualDeploymentTable } from './audit-report-manual-deployments'
 import { registerAuditReportFonts } from './audit-report-pdf/fonts'
 import { ManualDeploymentReportNotice, ManualDeploymentReportPage } from './audit-report-pdf/manual-deployments'
 import { styles } from './audit-report-pdf/styles'
@@ -489,7 +490,9 @@ function createRepositoryAuditReportDocument(
     <Document title={`Repositorybasert leveranserapport – ${props.appName}`} author="Deployment Audit System">
       <CoverPage props={props} summary={summary} />
       {props.reportData.manualDeployments?.length ? (
-        <ManualDeploymentReportPage deployments={props.reportData.manualDeployments} />
+        <ManualDeploymentReportPage
+          table={buildManualDeploymentTable(props.reportData.manualDeployments, props, 'repository')}
+        />
       ) : null}
       <MethodologyPage props={props} />
       <VerificationPage props={props} />

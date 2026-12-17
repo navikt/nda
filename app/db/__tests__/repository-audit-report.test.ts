@@ -57,6 +57,8 @@ function deployment(id = 1, sourceId: string | null = null) {
   }
 }
 
+type ReportDeploymentFixture = ReturnType<typeof deployment> & { manual_trigger_event?: string }
+
 function workflowSnapshot() {
   return {
     id: 50,
@@ -141,7 +143,7 @@ function approval() {
 }
 
 describe('repository audit report data', () => {
-  let deployments: ReturnType<typeof deployment>[]
+  let deployments: ReportDeploymentFixture[]
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -180,6 +182,26 @@ describe('repository audit report data', () => {
         ],
       ]),
     )
+  })
+
+  it('records only GitHub Actions run links for manual deployments', async () => {
+    const githubRunUrl = 'https://github.com/navikt/test/actions/runs/42/attempts/2'
+    deployments = [
+      { ...deployment(), manual_trigger_event: 'workflow_dispatch', trigger_url: `${githubRunUrl}/job/23?foo=bar` },
+      {
+        ...deployment(2),
+        manual_trigger_event: 'repository_dispatch',
+        trigger_url: 'https://github.com.example.net/navikt/test/actions/runs/42',
+      },
+    ]
+
+    const { reportData } = await getRepositoryAuditReportData(3, periodStart, periodEnd)
+
+    const date = deployments[0].created_at.toISOString()
+    expect(reportData.manualDeployments).toEqual([
+      { id: 1, date, triggerEvent: 'workflow_dispatch', githubRunUrl },
+      { id: 2, date, triggerEvent: 'repository_dispatch' },
+    ])
   })
 
   it('preserves Apply source IDs alongside legacy deployment IDs', async () => {

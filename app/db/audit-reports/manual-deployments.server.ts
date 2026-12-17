@@ -44,10 +44,20 @@ export function toManualReportDeployment(row: {
   id: number
   created_at: Date
   manual_trigger_event?: string | null
+  trigger_url?: string | null
 }): ManualReportDeployment[] {
-  return row.manual_trigger_event
-    ? [{ id: row.id, date: row.created_at.toISOString(), triggerEvent: row.manual_trigger_event }]
-    : []
+  if (!row.manual_trigger_event) return []
+  const githubRunUrl = row.trigger_url?.match(
+    /^(https:\/\/github[.]com\/[a-z0-9-]+\/[a-z0-9_.-]+\/actions\/runs\/[1-9]\d*(?:\/attempts\/[1-9]\d*)?)(?:\/job\/[1-9]\d*)?\/?(?:[?#].*)?$/i,
+  )?.[1]
+  return [
+    {
+      id: row.id,
+      date: row.created_at.toISOString(),
+      triggerEvent: row.manual_trigger_event,
+      ...(githubRunUrl ? { githubRunUrl } : {}),
+    },
+  ]
 }
 
 export async function hasManualReportDeployments(appId: number, start: Date, end: Date): Promise<boolean> {

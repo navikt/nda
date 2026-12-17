@@ -6,7 +6,11 @@ import type {
   ManualApprovalEntry,
   UnverifiedCommitDeploymentEntry,
 } from '~/db/audit-reports.server'
-import { MANUAL_DEPLOYMENTS_COUNT_LABEL, MANUAL_DEPLOYMENTS_STATUS } from '~/lib/audit-report-manual-deployments'
+import {
+  buildManualDeploymentTable,
+  MANUAL_DEPLOYMENTS_COUNT_LABEL,
+  MANUAL_DEPLOYMENTS_STATUS,
+} from '~/lib/audit-report-manual-deployments'
 import {
   DEVIATIONS_INTRO,
   MANUAL_APPROVALS_INTRO,
@@ -251,7 +255,9 @@ export function AuditReportPdfDocument(props: AuditReportPdfProps) {
           render={({ pageNumber, totalPages }) => `Side ${pageNumber} av ${totalPages}`}
         />
       </Page>
-      {hasManualDeployments && <ManualDeploymentReportPage deployments={manualDeployments} />}
+      {hasManualDeployments && (
+        <ManualDeploymentReportPage table={buildManualDeploymentTable(manualDeployments, props)} />
+      )}
 
       {/* Godkjenningsmetoder page */}
       <Page size="A4" style={pageStyle}>
