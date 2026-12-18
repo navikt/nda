@@ -6,6 +6,7 @@ import {
   getDeploymentById,
   updateDeploymentFourEyes,
 } from '~/db/deployments.server'
+import { PrRawSnapshotUnicodeError } from '~/db/pr-raw-snapshot-diagnostics.server'
 import {
   deferSiblingWork,
   getDueSiblingWaiters,
@@ -417,7 +418,17 @@ async function verifySingleDeployment(
 
     return result.status !== 'error'
   } catch (error) {
-    logger.error(`❌ Error in verifySingleDeployment for deployment ${deploymentId}:`, error)
+    const message = `❌ Error in verifySingleDeployment for deployment ${deploymentId}:`
+    if (error instanceof PrRawSnapshotUnicodeError) {
+      logger.error(message, {
+        deployment_id: deploymentId,
+        ...error.diagnostics,
+        error: error.message,
+        stack_trace: error.stack,
+      })
+    } else {
+      logger.error(message, error)
+    }
 
     if (error instanceof Error && error.message.includes('rate limit')) {
       logger.warn('⚠️  GitHub rate limit reached, stopping verification')
