@@ -59,6 +59,7 @@ vi.mock('~/lib/github', () => ({
 vi.mock('~/lib/sync/commit-coauthor-sync.server', () => ({ syncDeploymentCoauthors: vi.fn() }))
 
 import { getAllDeployments, getDeploymentById, updateDeploymentFourEyes } from '~/db/deployments.server'
+import { savePrRawSnapshotsBatch } from '~/db/github-data.server'
 import {
   getDueSiblingWaiters,
   getSiblingQueueStats,
@@ -481,6 +482,64 @@ describe('verifyDeploymentsFourEyes', () => {
 
     expect(result.failed).toBe(1)
     expect(result.verified).toBe(0)
+  })
+
+  it.each([
+    {
+      detail: '\\u0000 cannot be converted to text.',
+      reason: 'null_character',
+      reviewComment: { body: 'before\u0000after' },
+      review: { 'key\u0000': 'value' },
+      affected: ['review_comments', 'reviews'],
+    },
+    {
+      detail: 'Unicode low surrogate must follow a high surrogate.',
+      reason: 'invalid_surrogate',
+      reviewComment: { body: '\uDFFF' },
+      review: {},
+      affected: [],
+    },
+    {
+      detail: undefined,
+      reason: 'detail_missing',
+      reviewComment: { body: 'before\u0000after' },
+      review: {},
+      affected: ['review_comments'],
+    },
+  ])('logs safe raw snapshot diagnostics for $reason without marking the deployment verified', async (testCase) => {
+    mockGetAll.mockResolvedValue([makeDeployment({ id: 12 })])
+    mockPoolQuery.mockRejectedValueOnce(
+      Object.assign(new Error('unsupported Unicode escape sequence'), { code: '22P05', detail: testCase.detail }),
+    )
+    mockRunVerification.mockImplementationOnce(() =>
+      savePrRawSnapshotsBatch(
+        'navikt',
+        'my-app',
+        456,
+        12345,
+        { apiVersion: '2022-11-28', apiDeprecatedAt: null, apiSunsetAt: null },
+        [
+          { dataType: 'comments', data: [{ body: '\\u0000' }] },
+          { dataType: 'review_comments', data: [testCase.reviewComment] },
+          { dataType: 'reviews', data: [testCase.review] },
+        ],
+      ),
+    )
+
+    const promise = verifyDeploymentsFourEyes()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    expect(await promise).toMatchObject({ verified: 0, skipped: 1 })
+    expect(logger.error).toHaveBeenCalledWith('❌ Error in verifySingleDeployment for deployment 12:', {
+      deployment_id: 12,
+      github_repo_id: 12345,
+      pr_number: 456,
+      sql_state: '22P05',
+      unicode_rejection: testCase.reason,
+      snapshot_types_with_null_character: testCase.affected,
+      error: 'PostgreSQL rejected a Unicode escape in a raw GitHub PR snapshot',
+      stack_trace: expect.any(String),
+    })
   })
 
   it('uses default branch from deployment or falls back to main', async () => {

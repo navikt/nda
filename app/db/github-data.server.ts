@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
 import { pool } from '~/db/connection.server'
+import { PrRawSnapshotUnicodeError } from '~/db/pr-raw-snapshot-diagnostics.server'
 import type { ApiVersionMetadata } from '~/lib/github/pr-snapshot'
 import {
   type CommitDataType,
@@ -221,15 +222,19 @@ export async function savePrRawSnapshotsBatch(
     )
   })
 
-  const result = await pool.query(
-    `INSERT INTO github_pr_raw_snapshots
+  try {
+    const result = await pool.query(
+      `INSERT INTO github_pr_raw_snapshots
        (github_repo_id, owner, repo, pr_number, data_type, api_version, api_deprecated_at, api_sunset_at, data)
      VALUES ${placeholders.join(', ')}
      RETURNING id`,
-    values,
-  )
+      values,
+    )
 
-  return result.rows.map((row: { id: number }) => row.id)
+    return result.rows.map((row: { id: number }) => row.id)
+  } catch (error) {
+    throw PrRawSnapshotUnicodeError.from(error, githubRepoId, prNumber, snapshots) ?? error
+  }
 }
 
 export async function getAllLatestPrRawSnapshots(
