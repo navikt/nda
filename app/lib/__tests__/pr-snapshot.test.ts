@@ -242,6 +242,15 @@ describe('mapPrComments', () => {
     ])
   })
 
+  it('removes actual null characters from derived review comment text', () => {
+    const body = 'before\u0000after \\u0000'
+    const original = { ...reviewComment, body }
+    const [mapped] = mapPrComments([], [original])
+
+    expect(mapped.body).toBe('beforeafter \\u0000')
+    expect(original.body).toBe(body)
+  })
+
   it('falls back to defaults when user or body is missing', () => {
     const result = mapPrComments([{ ...issueComment, user: null, body: null } as unknown as RawIssueComment], [])
 

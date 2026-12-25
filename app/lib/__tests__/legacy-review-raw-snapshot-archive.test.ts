@@ -66,6 +66,7 @@ describe('getPullRequestReviews', () => {
       null,
       null,
       JSON.stringify(rawReviews),
+      null,
     ])
   })
 
