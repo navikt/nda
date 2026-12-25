@@ -59,7 +59,7 @@ vi.mock('~/lib/github', () => ({
 vi.mock('~/lib/sync/commit-coauthor-sync.server', () => ({ syncDeploymentCoauthors: vi.fn() }))
 
 import { getAllDeployments, getDeploymentById, updateDeploymentFourEyes } from '~/db/deployments.server'
-import { savePrRawSnapshotsBatch } from '~/db/github-data.server'
+import { getAllLatestPrRawSnapshots, savePrRawSnapshotsBatch } from '~/db/github-data.server'
 import {
   getDueSiblingWaiters,
   getSiblingQueueStats,
@@ -492,7 +492,6 @@ describe('verifyDeploymentsFourEyes', () => {
       review: { 'key\u0000': 'value' },
       affected: ['review_comments', 'reviews'],
       locations: [
-        { snapshot_type: 'review_comments', path: '$[1].body', location: 'value', comment_id: 789 },
         { snapshot_type: 'review_comments', path: '$[1].diff_hunk', location: 'value', comment_id: 789 },
         { snapshot_type: 'reviews', path: '$[0][#0]', location: 'key' },
       ],
@@ -508,10 +507,10 @@ describe('verifyDeploymentsFourEyes', () => {
     {
       detail: undefined,
       reason: 'detail_missing',
-      reviewComment: { id: 789, body: 'before\u0000after' },
+      reviewComment: { id: 789, diff_hunk: 'before\u0000after' },
       review: {},
       affected: ['review_comments'],
-      locations: [{ snapshot_type: 'review_comments', path: '$[1].body', location: 'value', comment_id: 789 }],
+      locations: [{ snapshot_type: 'review_comments', path: '$[1].diff_hunk', location: 'value', comment_id: 789 }],
     },
   ])('logs safe raw snapshot diagnostics for $reason without marking the deployment verified', async (testCase) => {
     mockGetAll.mockResolvedValue([makeDeployment({ id: 12 })])
@@ -555,6 +554,35 @@ describe('verifyDeploymentsFourEyes', () => {
     })
   })
 
+  it('stores and prefers the original snapshot only when review comment text is normalized', async () => {
+    const original = [{ id: 789, body: 'before\u0000after \\u0000', diff_hunk: 'unchanged' }]
+    const clean = [{ id: 790, body: 'literal \\u0000' }]
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ id: 1 }, { id: 2 }] })
+
+    await savePrRawSnapshotsBatch(
+      'navikt',
+      'my-app',
+      456,
+      12345,
+      { apiVersion: '2022-11-28', apiDeprecatedAt: null, apiSunsetAt: null },
+      [
+        { dataType: 'review_comments', data: original },
+        { dataType: 'review_comments', data: clean },
+      ],
+    )
+
+    const [, parameters] = mockPoolQuery.mock.calls[0]
+    const searchable = [{ id: 789, body: 'beforeafter \\u0000', diff_hunk: 'unchanged' }]
+    expect(parameters.slice(8, 10)).toEqual([JSON.stringify(searchable), JSON.stringify(original)])
+    expect(parameters.slice(18, 20)).toEqual([JSON.stringify(clean), null])
+
+    mockPoolQuery.mockResolvedValueOnce({
+      rows: [{ data_type: 'review_comments', data: searchable, data_original: JSON.stringify(original) }],
+    })
+    const snapshots = await getAllLatestPrRawSnapshots('navikt', 'my-app', 456, 12345)
+    expect(snapshots.get('review_comments')?.data).toEqual(original)
+  })
+
   it('caps logged null character locations without truncating the count or affected snapshot types', async () => {
     mockPoolQuery.mockRejectedValueOnce(
       Object.assign(new Error('unsupported Unicode escape sequence'), {
@@ -573,7 +601,7 @@ describe('verifyDeploymentsFourEyes', () => {
         [
           {
             dataType: 'review_comments',
-            data: Array.from({ length: 21 }, (_, index) => ({ id: index + 1, body: 'before\u0000after' })),
+            data: Array.from({ length: 21 }, (_, index) => ({ id: index + 1, diff_hunk: 'before\u0000after' })),
           },
           { dataType: 'reviews', data: [{ body: 'before\u0000after' }] },
         ],
@@ -584,7 +612,7 @@ describe('verifyDeploymentsFourEyes', () => {
         null_character_location_count: 22,
         null_character_locations: Array.from({ length: 20 }, (_, index) => ({
           snapshot_type: 'review_comments',
-          path: `$[${index}].body`,
+          path: `$[${index}].diff_hunk`,
           location: 'value',
           comment_id: index + 1,
         })),

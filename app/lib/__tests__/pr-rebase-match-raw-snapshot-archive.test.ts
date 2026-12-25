@@ -135,6 +135,7 @@ describe('getPullRequestForCommit rebase-matching archival', () => {
       null,
       null,
       JSON.stringify(prCommits),
+      null,
     ])
 
     expect(mockPoolQuery).toHaveBeenCalledWith(expect.stringContaining('github_commit_raw_snapshots'), [

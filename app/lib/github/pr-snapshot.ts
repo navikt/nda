@@ -233,7 +233,7 @@ export function mapPrComments(
 
   const reviewComments = allReviewComments.map((comment) => ({
     id: comment.id,
-    body: comment.body || '',
+    body: comment.body?.replaceAll('\u0000', '') ?? '',
     user: {
       username: comment.user?.login || 'unknown',
       avatar_url: comment.user?.avatar_url || '',

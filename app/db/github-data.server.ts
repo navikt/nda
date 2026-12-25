@@ -191,6 +191,33 @@ async function _saveCommitSnapshotsBatch(
   return result.rows.map((row: { id: number }) => row.id)
 }
 
+function serializePrRawSnapshot(dataType: PrRawDataType, data: unknown) {
+  const original = JSON.stringify(data)
+  if (dataType !== 'review_comments' || !original?.includes('\\u0000') || !Array.isArray(data)) {
+    return { dataType, json: original, original: null }
+  }
+
+  let changed = false
+  const normalized = data.map((comment: unknown) => {
+    if (
+      comment === null ||
+      typeof comment !== 'object' ||
+      !('body' in comment) ||
+      typeof comment.body !== 'string' ||
+      !comment.body.includes('\u0000')
+    ) {
+      return comment
+    }
+
+    changed = true
+    return { ...comment, body: comment.body.replaceAll('\u0000', '') }
+  })
+
+  return changed
+    ? { dataType, json: JSON.stringify(normalized), original }
+    : { dataType, json: original, original: null }
+}
+
 export async function savePrRawSnapshotsBatch(
   owner: string,
   repo: string,
@@ -201,14 +228,14 @@ export async function savePrRawSnapshotsBatch(
 ): Promise<number[]> {
   if (snapshots.length === 0) return []
 
-  const serializedSnapshots = snapshots.map(({ dataType, data }) => ({ dataType, json: JSON.stringify(data) }))
+  const serializedSnapshots = snapshots.map(({ dataType, data }) => serializePrRawSnapshot(dataType, data))
   const values: unknown[] = []
   const placeholders: string[] = []
 
-  serializedSnapshots.forEach(({ dataType, json }, idx) => {
-    const offset = idx * 9
+  serializedSnapshots.forEach(({ dataType, json, original }, idx) => {
+    const offset = idx * 10
     placeholders.push(
-      `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9})`,
+      `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9}, $${offset + 10})`,
     )
     values.push(
       githubRepoId,
@@ -220,13 +247,14 @@ export async function savePrRawSnapshotsBatch(
       apiVersion.apiDeprecatedAt,
       apiVersion.apiSunsetAt,
       json,
+      original,
     )
   })
 
   try {
     const result = await pool.query(
       `INSERT INTO github_pr_raw_snapshots
-       (github_repo_id, owner, repo, pr_number, data_type, api_version, api_deprecated_at, api_sunset_at, data)
+       (github_repo_id, owner, repo, pr_number, data_type, api_version, api_deprecated_at, api_sunset_at, data, data_original)
      VALUES ${placeholders.join(', ')}
      RETURNING id`,
       values,
@@ -247,7 +275,7 @@ export async function getAllLatestPrRawSnapshots(
   const result = await pool.query(
     `SELECT DISTINCT ON (data_type)
             id, owner, repo, github_repo_id, pr_number, data_type,
-            api_version, api_deprecated_at, api_sunset_at, fetched_at, data
+            api_version, api_deprecated_at, api_sunset_at, fetched_at, data, data_original
      FROM github_pr_raw_snapshots
      WHERE pr_number = $3
        AND (
@@ -282,7 +310,7 @@ export async function getAllLatestPrRawSnapshots(
       apiDeprecatedAt: row.api_deprecated_at ? new Date(row.api_deprecated_at).toISOString() : null,
       apiSunsetAt: row.api_sunset_at ? new Date(row.api_sunset_at).toISOString() : null,
       fetchedAt: row.fetched_at,
-      data: row.data,
+      data: typeof row.data_original === 'string' ? JSON.parse(row.data_original) : row.data,
     })
   }
   return snapshots
