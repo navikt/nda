@@ -488,9 +488,14 @@ describe('verifyDeploymentsFourEyes', () => {
     {
       detail: '\\u0000 cannot be converted to text.',
       reason: 'null_character',
-      reviewComment: { body: 'before\u0000after' },
+      reviewComment: { id: 789, body: 'before\u0000after', diff_hunk: 'before\u0000after' },
       review: { 'key\u0000': 'value' },
       affected: ['review_comments', 'reviews'],
+      locations: [
+        { snapshot_type: 'review_comments', path: '$[1].body', location: 'value', comment_id: 789 },
+        { snapshot_type: 'review_comments', path: '$[1].diff_hunk', location: 'value', comment_id: 789 },
+        { snapshot_type: 'reviews', path: '$[0][#0]', location: 'key' },
+      ],
     },
     {
       detail: 'Unicode low surrogate must follow a high surrogate.',
@@ -498,13 +503,15 @@ describe('verifyDeploymentsFourEyes', () => {
       reviewComment: { body: '\uDFFF' },
       review: {},
       affected: [],
+      locations: [],
     },
     {
       detail: undefined,
       reason: 'detail_missing',
-      reviewComment: { body: 'before\u0000after' },
+      reviewComment: { id: 789, body: 'before\u0000after' },
       review: {},
       affected: ['review_comments'],
+      locations: [{ snapshot_type: 'review_comments', path: '$[1].body', location: 'value', comment_id: 789 }],
     },
   ])('logs safe raw snapshot diagnostics for $reason without marking the deployment verified', async (testCase) => {
     mockGetAll.mockResolvedValue([makeDeployment({ id: 12 })])
@@ -519,8 +526,9 @@ describe('verifyDeploymentsFourEyes', () => {
         12345,
         { apiVersion: '2022-11-28', apiDeprecatedAt: null, apiSunsetAt: null },
         [
+          { dataType: 'pr', data: { id: 321, number: 456 } },
           { dataType: 'comments', data: [{ body: '\\u0000' }] },
-          { dataType: 'review_comments', data: [testCase.reviewComment] },
+          { dataType: 'review_comments', data: [{ id: 788, body: 'clean' }, testCase.reviewComment] },
           { dataType: 'reviews', data: [testCase.review] },
         ],
       ),
@@ -533,12 +541,54 @@ describe('verifyDeploymentsFourEyes', () => {
     expect(logger.error).toHaveBeenCalledWith('❌ Error in verifySingleDeployment for deployment 12:', {
       deployment_id: 12,
       github_repo_id: 12345,
+      github_repo: 'navikt/my-app',
       pr_number: 456,
+      github_pr_id: 321,
+      github_pr_url: 'https://github.com/navikt/my-app/pull/456',
       sql_state: '22P05',
       unicode_rejection: testCase.reason,
       snapshot_types_with_null_character: testCase.affected,
+      null_character_location_count: testCase.locations.length,
+      null_character_locations: testCase.locations,
       error: 'PostgreSQL rejected a Unicode escape in a raw GitHub PR snapshot',
       stack_trace: expect.any(String),
+    })
+  })
+
+  it('caps logged null character locations without truncating the count or affected snapshot types', async () => {
+    mockPoolQuery.mockRejectedValueOnce(
+      Object.assign(new Error('unsupported Unicode escape sequence'), {
+        code: '22P05',
+        detail: '\\u0000 cannot be converted to text.',
+      }),
+    )
+
+    await expect(
+      savePrRawSnapshotsBatch(
+        'navikt',
+        'my-app',
+        456,
+        12345,
+        { apiVersion: '2022-11-28', apiDeprecatedAt: null, apiSunsetAt: null },
+        [
+          {
+            dataType: 'review_comments',
+            data: Array.from({ length: 21 }, (_, index) => ({ id: index + 1, body: 'before\u0000after' })),
+          },
+          { dataType: 'reviews', data: [{ body: 'before\u0000after' }] },
+        ],
+      ),
+    ).rejects.toMatchObject({
+      diagnostics: {
+        snapshot_types_with_null_character: ['review_comments', 'reviews'],
+        null_character_location_count: 22,
+        null_character_locations: Array.from({ length: 20 }, (_, index) => ({
+          snapshot_type: 'review_comments',
+          path: `$[${index}].body`,
+          location: 'value',
+          comment_id: index + 1,
+        })),
+      },
     })
   })
 

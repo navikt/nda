@@ -201,10 +201,11 @@ export async function savePrRawSnapshotsBatch(
 ): Promise<number[]> {
   if (snapshots.length === 0) return []
 
+  const serializedSnapshots = snapshots.map(({ dataType, data }) => ({ dataType, json: JSON.stringify(data) }))
   const values: unknown[] = []
   const placeholders: string[] = []
 
-  snapshots.forEach((snapshot, idx) => {
+  serializedSnapshots.forEach(({ dataType, json }, idx) => {
     const offset = idx * 9
     placeholders.push(
       `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8}, $${offset + 9})`,
@@ -214,11 +215,11 @@ export async function savePrRawSnapshotsBatch(
       owner,
       repo,
       prNumber,
-      snapshot.dataType,
+      dataType,
       apiVersion.apiVersion,
       apiVersion.apiDeprecatedAt,
       apiVersion.apiSunsetAt,
-      JSON.stringify(snapshot.data),
+      json,
     )
   })
 
@@ -233,7 +234,7 @@ export async function savePrRawSnapshotsBatch(
 
     return result.rows.map((row: { id: number }) => row.id)
   } catch (error) {
-    throw PrRawSnapshotUnicodeError.from(error, githubRepoId, prNumber, snapshots) ?? error
+    throw PrRawSnapshotUnicodeError.from(error, { owner, repo, githubRepoId, prNumber }, serializedSnapshots) ?? error
   }
 }
 
