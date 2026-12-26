@@ -200,6 +200,8 @@ export interface DeploymentWithApp extends Deployment {
   team_slug: string
   environment_name: string
   app_name: string
+  repository_id?: number | null
+  repository_code_delivery_id?: number | null
   default_branch: string | null
   audit_start_year?: number | null
   has_goal_link?: boolean

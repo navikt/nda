@@ -149,12 +149,40 @@ meter
     }
   })
 
+function getGitHubRequestLogContext(path: string) {
+  const repoMatch = /^\/repos\/([\w.-]+)\/([\w.-]+)(?=\/|$)/.exec(path)
+  if (!repoMatch) return {}
+
+  const githubRepo = `${repoMatch[1]}/${repoMatch[2]}`
+  const runMatch = /^\/actions\/runs\/(\d+)(?=\/|$)/.exec(path.slice(repoMatch[0].length))
+  const runId = Number(runMatch?.[1])
+  return {
+    github_repo: githubRepo,
+    ...(Number.isSafeInteger(runId) &&
+      runId > 0 && {
+        github_workflow_run_id: runId,
+        github_workflow_run_url: `https://github.com/${githubRepo}/actions/runs/${runId}`,
+      }),
+  }
+}
+
+function getGitHubRequestId(headers: Record<string, unknown> | undefined): string | undefined {
+  const id = headers?.['x-github-request-id']
+  return typeof id === 'string' && /^[\da-f:]+$/i.test(id) ? id : undefined
+}
+
 export function getGitHubClient(): Octokit {
   if (!octokit) {
     const appId = process.env.GITHUB_APP_ID
     const privateKey = process.env.GITHUB_APP_PRIVATE_KEY
     const installationId = process.env.GITHUB_APP_INSTALLATION_ID
     const pat = process.env.GITHUB_TOKEN
+    const log = {
+      debug: () => {},
+      info: () => {},
+      warn: (msg: string) => logger.warn(msg),
+      error: () => {},
+    }
 
     if (appId && privateKey && installationId) {
       logger.info('🔐 Using GitHub App authentication')
@@ -171,24 +199,14 @@ export function getGitHubClient(): Octokit {
           privateKey: decodedPrivateKey,
           installationId: parseInt(installationId, 10),
         },
-        log: {
-          debug: () => {},
-          info: () => {},
-          warn: (msg: string) => logger.warn(msg),
-          error: (msg: string) => logger.error(msg),
-        },
+        log,
       })
     } else if (pat) {
       logger.info('🔑 Using Personal Access Token authentication')
 
       octokit = new Octokit({
         auth: pat,
-        log: {
-          debug: () => {},
-          info: () => {},
-          warn: (msg: string) => logger.warn(msg),
-          error: (msg: string) => logger.error(msg),
-        },
+        log,
       })
     } else {
       throw new Error(
@@ -221,40 +239,43 @@ export function getGitHubClient(): Octokit {
       }
       path = path.split('?')[0]
 
-      const start = Date.now()
-      try {
-        const response = await withGitHubSpan(`${method} ${path}`, async () => request(options))
-        logOutgoingHttp({
-          area: 'github',
-          method,
-          host: 'api.github.com',
-          path,
-          status_code: response.status,
-          duration_ms: Date.now() - start,
-          request_number: thisRequestNumber,
-          ...(options.page !== undefined && { page: options.page }),
-        })
-        return response
-      } catch (error) {
-        const response = error && typeof error === 'object' && 'response' in error ? error.response : undefined
-        if (response && typeof response === 'object' && 'headers' in response && response.headers) {
-          updateGitHubRateLimitStatus(response.headers as Record<string, unknown>)
-        }
-        getGitHubRateLimitError(error)
-        logOutgoingHttp({
-          area: 'github',
-          method,
-          host: 'api.github.com',
-          path,
-          duration_ms: Date.now() - start,
-          ...(typeof (error as { status?: number }).status === 'number' && {
-            status_code: (error as { status: number }).status,
-          }),
-          error: error instanceof Error ? error.message : 'Request failed',
-          request_number: thisRequestNumber,
-        })
-        throw error
+      const logContext = {
+        area: 'github' as const,
+        method,
+        host: 'api.github.com',
+        path,
+        request_number: thisRequestNumber,
+        ...getGitHubRequestLogContext(path),
+        ...(options.page !== undefined && { page: options.page }),
       }
+      return withGitHubSpan(`${method} ${path}`, async () => {
+        const start = Date.now()
+        try {
+          const response = await request(options)
+          logOutgoingHttp({
+            ...logContext,
+            status_code: response.status,
+            duration_ms: Date.now() - start,
+            github_request_id: getGitHubRequestId(response.headers),
+          })
+          return response
+        } catch (error) {
+          const requestError = error as { status?: unknown; response?: { headers?: Record<string, unknown> } } | null
+          const headers = requestError?.response?.headers
+          getGitHubRateLimitError(error)
+          logOutgoingHttp(
+            {
+              ...logContext,
+              ...(typeof requestError?.status === 'number' && { status_code: requestError.status }),
+              duration_ms: Date.now() - start,
+              github_request_id: getGitHubRequestId(headers),
+              error: 'Request failed',
+            },
+            'error',
+          )
+          throw error
+        }
+      })
     })
   }
 

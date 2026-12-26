@@ -31,10 +31,11 @@ vi.mock('~/lib/logger.server', () => ({
 }))
 
 vi.mock('~/lib/tracing.server', () => ({
-  withGitHubSpan: vi.fn(),
+  withGitHubSpan: vi.fn((_name: string, request: () => Promise<unknown>) => request()),
 }))
 
 import { getGitHubClient, getGitHubRateLimitError, getGitHubRateLimitRemaining } from '~/lib/github/client.server'
+import { logOutgoingHttp } from '~/lib/logger.server'
 
 describe('GitHub rate-limit error handling', () => {
   it('updates quota from rejected responses and blocks requests after secondary rate limits', () => {
@@ -79,6 +80,53 @@ describe('GitHub rate-limit error handling', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('GitHub request logging', () => {
+    it('logs one structured workflow run failure without queries, credentials or the raw error message', async () => {
+      vi.stubEnv('GITHUB_APP_ID', undefined)
+      vi.stubEnv('GITHUB_TOKEN', 'test-token')
+      try {
+        const onRequest = vi.mocked(getGitHubClient().hook.wrap).mock.calls[0][1]
+        vi.mocked(logOutgoingHttp).mockClear()
+        const error = Object.assign(new Error('Not found: https://api.github.com/?secret=error-secret'), {
+          status: 404,
+          response: { headers: { 'x-github-request-id': '8801:1EC6A9:6BDADA1:A514290:6B300AC4' } },
+        })
+        const request = vi.fn().mockRejectedValue(error)
+
+        await expect(
+          onRequest(request, {
+            method: 'GET',
+            url: '/repos/{owner}/{repo}/actions/runs/{run_id}?secret=query-secret',
+            owner: 'navikt',
+            repo: 'glad-fjord',
+            run_id: 99999999999,
+            headers: { authorization: 'Bearer test-token' },
+          }),
+        ).rejects.toBe(error)
+
+        expect(logOutgoingHttp).toHaveBeenCalledExactlyOnceWith(
+          {
+            area: 'github',
+            method: 'GET',
+            host: 'api.github.com',
+            path: '/repos/navikt/glad-fjord/actions/runs/99999999999',
+            status_code: 404,
+            duration_ms: expect.any(Number),
+            request_number: expect.any(Number),
+            github_repo: 'navikt/glad-fjord',
+            github_workflow_run_id: 99999999999,
+            github_workflow_run_url: 'https://github.com/navikt/glad-fjord/actions/runs/99999999999',
+            github_request_id: '8801:1EC6A9:6BDADA1:A514290:6B300AC4',
+            error: 'Request failed',
+          },
+          'error',
+        )
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
   })
 
   it('preserves the REST reserve across GraphQL responses and primary limits', () => {

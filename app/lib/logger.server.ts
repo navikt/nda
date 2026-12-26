@@ -20,11 +20,13 @@ export interface DeploymentLogContext {
   team_slug: string
   environment_name: string
   repository_id: number | null
-  github_repo: string | null
+  github_repo?: string | null
   repository_code_delivery_id: number | null
   commit_sha: string | null
   pr_number: number | null
   four_eyes_status: string
+  deployment_source?: string
+  deployment_source_id?: string | null
   slack_channel_id?: string | null
 }
 
@@ -95,17 +97,20 @@ function logToDb(level: 'info' | 'warn' | 'error' | 'debug', message: string, de
 
 type OutgoingHttpArea = 'github' | 'slack' | 'microsoft_graph' | 'nais_auth' | 'nais_graphql' | 'nom'
 
-export function logOutgoingHttp(details: {
-  area: OutgoingHttpArea
-  method: string
-  host: string
-  path: string
-  status_code?: number
-  duration_ms?: number
-  error?: string
-  [key: string]: unknown
-}): void {
-  logger.info('Outgoing HTTP request', { ...details, log_type: 'outgoing_http' })
+export function logOutgoingHttp(
+  details: {
+    area: OutgoingHttpArea
+    method: string
+    host: string
+    path: string
+    status_code?: number
+    duration_ms?: number
+    error?: string
+    [key: string]: unknown
+  },
+  level: 'info' | 'error' = 'info',
+): void {
+  logger[level]('Outgoing HTTP request', { ...details, log_type: 'outgoing_http' })
 }
 
 function parseUrl(url: string | URL): { hostname: string; pathname: string } {
