@@ -646,7 +646,7 @@ async function notifyNewDeploymentIfNeeded(
     messageTs = result.ts || null
   } catch (error) {
     const details = getDeployNotificationErrorDetails(error)
-    logger.error('Failed to send deploy notification', details)
+    logger.info('Failed to send deploy notification', details)
     await recordSlackDeployNotificationFailure(deployment.id, channelId, details.slack_error_code ?? 'send_failed')
     return false
   }
