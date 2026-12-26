@@ -1,14 +1,17 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { closePool } from '~/db/connection.server'
+import { reverifyPendingChecks } from '~/lib/sync/github-verify.server'
+import { refreshCommitChecksOnly } from '~/lib/verification'
 import { fetchVerificationData } from '~/lib/verification/fetch-data.server'
 import { verifyDeployment } from '~/lib/verification/verify'
-import { seedApp, seedApplicationRepository, seedDeployment, truncateAllTables } from './helpers'
+import { seedApp, seedApplicationRepository, seedDeployment, seedRepository, truncateAllTables } from './helpers'
 
 const {
   fetchCommitChecks,
   fetchDeployedPrData,
   fetchWorkflowTriggerConfig,
-  getBranchFromWorkflowRun,
+  getWorkflowRunResolution,
   getCachedCommitChecks,
   getPreviousDeployment,
   getSingleCommitMessage,
@@ -17,7 +20,7 @@ const {
   fetchCommitChecks: vi.fn(),
   fetchDeployedPrData: vi.fn(),
   fetchWorkflowTriggerConfig: vi.fn(),
-  getBranchFromWorkflowRun: vi.fn(),
+  getWorkflowRunResolution: vi.fn(),
   getCachedCommitChecks: vi.fn(),
   getPreviousDeployment: vi.fn(),
   getSingleCommitMessage: vi.fn(),
@@ -25,10 +28,12 @@ const {
 }))
 
 vi.mock('~/lib/github', () => ({
-  getBranchFromWorkflowRun,
+  getGitHubRateLimitRemaining: vi.fn(() => null),
+  getWorkflowRunResolution,
   getSingleCommitMessage,
   isCommitOnBranch,
 }))
+vi.mock('~/lib/verification', () => ({ refreshCommitChecksOnly: vi.fn() }))
 vi.mock('~/lib/verification/fetch-data/commit-checks.server', () => ({
   fetchCommitChecks,
   getCachedCommitChecks,
@@ -49,6 +54,56 @@ beforeAll(() => {
 
 afterAll(async () => {
   await pool.end()
+  await closePool()
+})
+
+describe('pending checks with missing deployment repository IDs', () => {
+  it.each([false, true])(
+    'uses a historical association only when its name is unambiguous (reused: %s)',
+    async (reused) => {
+      const appId = await seedApp(pool, { teamSlug: 'team-a', appName: 'app-a', environment: 'prod' })
+      const repositoryId = await seedRepository(pool, {
+        githubRepoId: '12345',
+        githubOwner: 'navikt',
+        githubRepoName: 'renamed-app',
+      })
+      await seedApplicationRepository(pool, {
+        monitoredAppId: appId,
+        githubOwner: 'navikt',
+        githubRepo: 'app-a',
+        githubRepoId: '12345',
+        status: 'historical',
+      })
+      if (reused) {
+        await seedRepository(pool, { githubRepoId: '12346', githubOwner: 'navikt', githubRepoName: 'app-a' })
+      }
+      const createdAt = new Date()
+      const deploymentId = await seedDeployment(pool, {
+        monitoredAppId: appId,
+        teamSlug: 'team-a',
+        environment: 'prod',
+        githubOwner: 'navikt',
+        githubRepo: 'app-a',
+        createdAt,
+        commitSha: 'a'.repeat(40),
+        fourEyesStatus: 'manually_approved',
+      })
+
+      expect(await reverifyPendingChecks(appId)).toEqual({ fetched: 1, errors: 0 })
+      expect(refreshCommitChecksOnly).toHaveBeenCalledExactlyOnceWith(
+        deploymentId,
+        'navikt',
+        'app-a',
+        'a'.repeat(40),
+        null,
+        null,
+        null,
+        undefined,
+        undefined,
+        reused ? undefined : { githubRepoId: '12345', repositoryId, deploymentCreatedAt: createdAt },
+      )
+    },
+  )
 })
 
 afterEach(async () => {
@@ -65,7 +120,7 @@ beforeEach(() => {
     derivedFromRaw: false,
   })
   fetchWorkflowTriggerConfig.mockResolvedValue(null)
-  getBranchFromWorkflowRun.mockResolvedValue(null)
+  getWorkflowRunResolution.mockResolvedValue({ branchName: null, workflowTriggerConfig: null })
   getCachedCommitChecks.mockResolvedValue({ isCached: true, commitChecks: null })
   getPreviousDeployment.mockResolvedValue(null)
   getSingleCommitMessage.mockResolvedValue(null)

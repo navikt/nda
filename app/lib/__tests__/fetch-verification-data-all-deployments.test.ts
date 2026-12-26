@@ -32,7 +32,7 @@ vi.mock('~/db/application-repositories.server', () => ({
 }))
 
 vi.mock('~/lib/github', () => ({
-  getBranchFromWorkflowRun: vi.fn(),
+  getWorkflowRunResolution: vi.fn().mockResolvedValue({ branchName: null, workflowTriggerConfig: null }),
   getChecksForCommit: mockGetChecksForCommit,
   getCommitsBetween: vi.fn(),
   getDetailedPullRequestInfo: vi.fn(),

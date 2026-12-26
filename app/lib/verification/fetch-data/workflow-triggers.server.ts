@@ -12,11 +12,9 @@ interface FetchOptions {
 
 export async function fetchWorkflowTriggerConfig(
   deploymentId: number,
-  owner: string,
-  repo: string,
   triggerUrl: string | null | undefined,
-  options?: FetchOptions,
-  resolvedWorkflowRun?: WorkflowRunResolution,
+  options: FetchOptions | undefined,
+  loadWorkflowRun: () => Promise<WorkflowRunResolution>,
 ): Promise<VerificationInput['workflowTrigger']> {
   if (!triggerUrl) return undefined
 
@@ -25,11 +23,7 @@ export async function fetchWorkflowTriggerConfig(
     if (cached) return cached
   }
 
-  const workflowTrigger =
-    resolvedWorkflowRun === undefined
-      ? await getWorkflowTriggerConfig(owner, repo, triggerUrl)
-      : resolvedWorkflowRun.workflowTriggerConfig
-  return workflowTrigger ?? undefined
+  return (await loadWorkflowRun()).workflowTriggerConfig ?? undefined
 }
 
 async function getCachedWorkflowTriggerConfig(

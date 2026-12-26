@@ -40,6 +40,7 @@ export interface BulkFetchResult extends BulkFetchProgress {
 
 interface WorkflowRunSnapshotCandidate {
   deployment_id: number
+  created_at: Date
   detected_github_owner: string
   detected_github_repo_name: string
   deployment_source: string
@@ -73,6 +74,7 @@ async function fetchWorkflowRunSnapshotsForRepository(
   const { rows } = await pool.query<WorkflowRunSnapshotCandidate>(
     `SELECT
        d.id AS deployment_id,
+       d.created_at,
        d.detected_github_owner,
        d.detected_github_repo_name,
        d.trigger_url,
@@ -193,6 +195,7 @@ async function fetchWorkflowRunSnapshotsForRepository(
       candidate.urlRepo,
       candidate.trigger_url,
       candidate.github_repo_id,
+      candidate.created_at,
     )
     if (snapshotResult.status === 'rate_limited') {
       summary.rateLimited = true

@@ -123,7 +123,7 @@ it('deduplicates unchanged waiting decisions but keeps checks and retry state fr
     'prod-gcp',
     'main',
     2,
-    { forceRefresh: true, includeComments: false, failOnPrRefreshError: true },
+    { forceRefresh: true, automaticWorkflowRunLookup: true, includeComments: false, failOnPrRefreshError: true },
     null,
     1,
   )
