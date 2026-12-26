@@ -1,5 +1,7 @@
+import { VStack } from '@navikt/ds-react'
 import { useActionData, useLoaderData } from 'react-router'
 import { AppDetailPage } from '~/components/AppDetailPage'
+import { SlackDeployChannelStatusPanel } from '~/components/SlackDeployChannelStatus'
 import { getUnresolvedAlertsByApp, resolveRepositoryAlert } from '~/db/alerts.server'
 import {
   approveRepository,
@@ -19,6 +21,7 @@ import { getUserIdentity } from '~/lib/auth.server'
 import { canAccessAppAdmin, resolveAppCapabilities, resolveRepositoryAdminAccess } from '~/lib/authorization.server'
 import { logger } from '~/lib/logger.server'
 import { requireTeamEnvAppParams } from '~/lib/route-params.server'
+import { getSlackDeployChannelCheck } from '~/lib/slack/deploy-channel.server'
 import { VERIFY_LIMIT_PER_APP } from '~/lib/sync'
 import { getDateRangeForPeriod, type TimePeriod } from '~/lib/time-periods'
 import type { Route } from './+types/$team.env.$env.app.$app'
@@ -133,6 +136,7 @@ export async function loader({ params, request, url }: Route.LoaderArgs) {
     verificationProgress,
     verifyLimitPerCycle,
     syncIntervalMs,
+    slackDeployChannelCheck: app.slack_deploy_notify_enabled ? getSlackDeployChannelCheck(app) : null,
   }
 }
 
@@ -235,11 +239,16 @@ export default function AppDetailRoute() {
   const actionData = useActionData<typeof action>()
 
   return (
-    <AppDetailPage
-      loaderData={loaderData}
-      actionData={actionData}
-      canAccessAdmin={loaderData.canAccessAdmin}
-      canAccessRepoAdmin={loaderData.canAccessRepoAdmin}
-    />
+    <VStack gap="space-16">
+      {loaderData.slackDeployChannelCheck && (
+        <SlackDeployChannelStatusPanel check={loaderData.slackDeployChannelCheck} />
+      )}
+      <AppDetailPage
+        loaderData={loaderData}
+        actionData={actionData}
+        canAccessAdmin={loaderData.canAccessAdmin}
+        canAccessRepoAdmin={loaderData.canAccessRepoAdmin}
+      />
+    </VStack>
   )
 }

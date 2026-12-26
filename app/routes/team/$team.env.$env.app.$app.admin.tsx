@@ -6,6 +6,7 @@ import { AuditReportGenerateSection } from '~/components/AuditReportGenerateSect
 import { AuditReportList } from '~/components/AuditReportList'
 import { NotFoundInNaisNotice } from '~/components/NotFoundInNaisNotice'
 import { ReactivateAppNotice } from '~/components/ReactivateAppNotice'
+import { SlackDeployChannelStatusPanel } from '~/components/SlackDeployChannelStatus'
 import { getAppConfigAuditLog } from '~/db/app-settings.server'
 import { getAuditReportsForAppAdmin } from '~/db/audit-reports.server'
 import { getNaisApplyActivitySyncState } from '~/db/nais-apply-activity.server'
@@ -14,6 +15,7 @@ import { getSlackDeployNotificationFailures } from '~/db/slack-deploy-notificati
 import { getUsersByIdentifiers } from '~/db/user-github-lookups.server'
 import type { AuditReportAssessmentModel } from '~/lib/audit-report-model'
 import { requireAppAdminAccess, resolveRepositoryAdminAccess } from '~/lib/authorization.server'
+import { getSlackDeployChannelCheck } from '~/lib/slack/deploy-channel.server'
 import type { UserLookupMap } from '~/lib/user-display'
 import { Avvik } from '~/routes/team/$team.env.$env.app.$app.admin/Avvik'
 import { DeployNotificationSettings } from '~/routes/team/$team.env.$env.app.$app.admin/DeployNotificationSettings'
@@ -95,6 +97,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     },
     isProdApp,
     displayNameMap,
+    slackDeployChannelCheck: app.slack_deploy_notify_enabled ? getSlackDeployChannelCheck(app) : null,
   }
 }
 
@@ -112,6 +115,7 @@ export default function AppAdmin({ loaderData, actionData }: Route.ComponentProp
     naisApplySyncState,
     isProdApp,
     displayNameMap,
+    slackDeployChannelCheck,
   } = loaderData
   const navigation = useNavigation()
   const revalidator = useRevalidator()
@@ -287,6 +291,10 @@ export default function AppAdmin({ loaderData, actionData }: Route.ComponentProp
       </Box>
 
       <TestRequirementSettings app={app} />
+
+      {slackDeployChannelCheck && (
+        <SlackDeployChannelStatusPanel key={app.slack_deploy_channel_id} check={slackDeployChannelCheck} allowRefresh />
+      )}
 
       <SlackConfigSettings app={app} />
 
