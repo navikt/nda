@@ -25,7 +25,8 @@ async function checkChannel(channel: string, token: string): Promise<SlackDeploy
     })
     if (response.status === 429) {
       const retryAfterSeconds = Number(response.headers.get('Retry-After'))
-      rateLimitedUntil = Date.now() + Math.max(retryAfterSeconds || 0, 1) * 1000
+      const retryDeadline = Date.now() + Math.max(retryAfterSeconds || 0, 1) * 1000
+      rateLimitedUntil = Math.max(rateLimitedUntil, retryDeadline)
     }
     if (!response.ok) return 'unavailable'
     const result: SlackChannelResponse = await response.json()

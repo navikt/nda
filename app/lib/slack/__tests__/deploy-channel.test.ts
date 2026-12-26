@@ -75,4 +75,27 @@ describe('getSlackDeployChannelCheck', () => {
     fetchWithLogging.mockResolvedValueOnce(Response.json({ ok: true, channel: { is_member: true } }))
     expect((await getSlackDeployChannelCheck(otherChannel))?.status).toBe('member')
   })
+
+  it('keeps the later deadline when concurrent checks receive different Retry-After values', async () => {
+    fetchWithLogging
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '45' } }))
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+        return new Response(null, { status: 429, headers: { 'Retry-After': '5' } })
+      })
+      .mockResolvedValueOnce(Response.json({ ok: true, channel: { is_member: true } }))
+    const { getSlackDeployChannelCheck } = await import('../deploy-channel.server')
+    const longer = getSlackDeployChannelCheck(config)
+    const shorter = getSlackDeployChannelCheck({ ...config, slack_deploy_channel_id: 'C01234567' })
+    await longer
+    vi.advanceTimersByTime(1000)
+    await shorter
+
+    const nextChannel = { ...config, slack_deploy_channel_id: 'C07654321' }
+    vi.advanceTimersByTime(43_999)
+    expect(await getSlackDeployChannelCheck(nextChannel)).toEqual({ status: 'unavailable', checkedAt: null })
+    expect(fetchWithLogging).toHaveBeenCalledTimes(2)
+    vi.advanceTimersByTime(1)
+    expect((await getSlackDeployChannelCheck(nextChannel))?.status).toBe('member')
+  })
 })

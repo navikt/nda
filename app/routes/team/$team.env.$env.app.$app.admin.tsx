@@ -1,7 +1,7 @@
 import { CogIcon } from '@navikt/aksel-icons'
 import { Link as AkselLink, Alert, BodyShort, Box, Heading, HStack, Loader, VStack } from '@navikt/ds-react'
 import { useEffect, useRef, useState } from 'react'
-import { Link, useFetcher, useNavigation, useRevalidator } from 'react-router'
+import { Link, type ShouldRevalidateFunction, useFetcher, useNavigation, useRevalidator } from 'react-router'
 import { AuditReportGenerateSection } from '~/components/AuditReportGenerateSection'
 import { AuditReportList } from '~/components/AuditReportList'
 import { NotFoundInNaisNotice } from '~/components/NotFoundInNaisNotice'
@@ -27,6 +27,11 @@ import { TestRequirementSettings } from '~/routes/team/$team.env.$env.app.$app.a
 import type { Route } from './+types/$team.env.$env.app.$app.admin'
 
 export { action } from './$team.env.$env.app.$app.admin.actions.server'
+
+export const shouldRevalidate: ShouldRevalidateFunction = ({ actionResult, defaultShouldRevalidate }) =>
+  typeof actionResult === 'object' && actionResult !== null && 'slackChannelCheck' in actionResult
+    ? false
+    : defaultShouldRevalidate
 
 export function meta({ loaderData: data }: Route.MetaArgs) {
   return [{ title: data?.app ? `Admin - ${data.app.app_name}` : 'Admin' }]

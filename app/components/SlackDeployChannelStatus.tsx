@@ -1,5 +1,5 @@
 import { Button, InlineMessage, VStack } from '@navikt/ds-react'
-import { Suspense } from 'react'
+import { Suspense, useState } from 'react'
 import { Await, useFetcher } from 'react-router'
 import type { SlackDeployChannelCheck } from '~/lib/slack/deploy-channel'
 
@@ -55,17 +55,21 @@ export function SlackDeployChannelStatusPanel({
   allowRefresh?: boolean
 }) {
   const fetcher = useFetcher<{ slackChannelCheck?: SlackDeployChannelCheck | null }>()
+  const [submittedCheck, setSubmittedCheck] = useState<typeof check>()
   return (
     <Suspense fallback={<InlineMessage status="info">Sjekker Slack-kanalen for deployvarsler …</InlineMessage>}>
       <Await resolve={check}>
         {(initial: SlackDeployChannelCheck | null) => {
           const current = fetcher.data?.slackChannelCheck
-          const latest = current && (current.checkedAt ?? '') >= (initial?.checkedAt ?? '') ? current : initial
+          const useRefreshResult = submittedCheck === check && fetcher.state === 'idle' && current !== undefined
+          const latest = useRefreshResult ? current : initial
           return (
             <VStack gap="space-8" align="start">
-              <SlackDeployChannelStatus check={latest} showDetails={allowRefresh} />
+              <div role="status">
+                <SlackDeployChannelStatus check={latest} showDetails={allowRefresh} />
+              </div>
               {allowRefresh && initial && !['requires_id', 'not_configured'].includes(initial.status) && (
-                <fetcher.Form method="post">
+                <fetcher.Form method="post" onSubmit={() => setSubmittedCheck(check)}>
                   <Button
                     name="action"
                     value="check_slack_deploy_channel"
