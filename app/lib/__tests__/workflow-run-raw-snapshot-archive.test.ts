@@ -94,7 +94,7 @@ describe('getWorkflowTriggerConfig', () => {
       expect(mockGetWorkflowRun).toHaveBeenCalledOnce()
       expect(mockPoolQuery).toHaveBeenNthCalledWith(
         2,
-        expect.stringContaining('INSERT INTO github_workflow_run_unavailable'),
+        expect.stringContaining('(github_repo_id, installation_id, run_id, last_not_found_at, retry_after)'),
         ['999', 42, 555, deploymentCreatedAt, expect.any(Date)],
       )
     })
@@ -109,7 +109,7 @@ describe('getWorkflowTriggerConfig', () => {
       expect(mockGetWorkflowRun).toHaveBeenCalledOnce()
       expect(mockPoolQuery).toHaveBeenNthCalledWith(
         1,
-        expect.stringContaining('INSERT INTO github_workflow_run_access'),
+        expect.stringContaining('(github_repo_id, installation_id, run_id, deployment_created_at, fetched_at)'),
         ['999', 42, 555, deploymentCreatedAt, expect.any(Date)],
       )
     })

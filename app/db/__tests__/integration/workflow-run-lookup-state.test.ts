@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
-import { closePool } from '~/db/connection.server'
+import { closePool, pool } from '~/db/connection.server'
 import {
   isWorkflowRunLookupSuppressed,
   recordWorkflowRunLookupSuccess,
@@ -35,6 +35,56 @@ describe('workflow run lookup state', () => {
 
     expect(await recordWorkflowRunNotFound(key, oldDeployment, failedAt)).toBe(false)
     expect(await isWorkflowRunLookupSuppressed(key)).toBe(false)
+  })
+
+  it('does not suppress a run when an older 404 overlaps an uncommitted newer success', async () => {
+    const key = { githubRepoId: 400, installationId: 40, runId: 4000 }
+    const laterSuccess = new Date('2026-01-11T12:00:00Z')
+    await recordWorkflowRunLookupSuccess({ ...key, runId: 4001 }, newerDeployment, freshSuccess)
+    const client = await pool.connect()
+    const pending: Promise<boolean>[] = []
+
+    try {
+      await client.query('BEGIN')
+      const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      const pid = rows[0].pid
+      await client.query(
+        `INSERT INTO github_workflow_run_lookup_state
+           (github_repo_id, installation_id, run_id, deployment_created_at, fetched_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [key.githubRepoId, key.installationId, key.runId, oldDeployment, laterSuccess],
+      )
+
+      const failure = recordWorkflowRunNotFound(key, oldDeployment, failedAt)
+      pending.push(failure)
+      await expect
+        .poll(async () => {
+          const { rows } = await pool.query<{ blocked: boolean }>(
+            'SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked',
+            [pid],
+          )
+          return rows[0]?.blocked
+        })
+        .toBe(true)
+      await client.query('COMMIT')
+
+      expect(await failure).toBe(false)
+      expect(await isWorkflowRunLookupSuppressed(key)).toBe(false)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+      await Promise.allSettled(pending)
+    }
+  })
+
+  it('preserves newer deployment evidence when the same run is fetched for an older deployment', async () => {
+    const key = { githubRepoId: 500, installationId: 50, runId: 5000 }
+    const evidenceKey = { ...key, runId: 5001 }
+    await recordWorkflowRunLookupSuccess(evidenceKey, newerDeployment, staleSuccess)
+    await recordWorkflowRunLookupSuccess(evidenceKey, oldDeployment, freshSuccess)
+
+    expect(await recordWorkflowRunNotFound(key, oldDeployment, failedAt)).toBe(true)
+    expect(await isWorkflowRunLookupSuppressed(key)).toBe(true)
   })
 
   it('backs off instead of stopping for a recent deployment', async () => {
