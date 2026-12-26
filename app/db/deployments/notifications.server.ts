@@ -86,15 +86,26 @@ export async function claimDeploymentForDeployNotify(
   return getDeploymentById(deploymentId)
 }
 
-export async function getDeploymentsNeedingDeployNotify(limit = 50): Promise<DeploymentWithApp[]> {
-  const result = await pool.query(
+export interface DeploymentForDeployNotify extends DeploymentWithApp {
+  slack_deploy_channel_id: string | null
+  slack_deploy_notify_enabled: boolean
+  repository_id: number | null
+  repository_code_delivery_id: number | null
+  github_repo: string | null
+}
+
+export async function getDeploymentsNeedingDeployNotify(limit = 50): Promise<DeploymentForDeployNotify[]> {
+  const result = await pool.query<DeploymentForDeployNotify>(
     `SELECT d.*, 
             ma.team_slug, ma.environment_name, ma.app_name, ${effectiveDefaultBranchSql('ma')} AS default_branch,
             ma.slack_deploy_channel_id,
             ma.slack_deploy_notify_enabled,
+            COALESCE(r.github_owner || '/' || r.github_repo_name,
+                     d.detected_github_owner || '/' || d.detected_github_repo_name) AS github_repo,
             ${effectiveAuditStartYearSql('ma')} AS audit_start_year
      FROM deployments d
      JOIN monitored_applications ma ON d.monitored_app_id = ma.id
+     LEFT JOIN repositories r ON r.id = d.repository_id
      WHERE d.slack_deploy_message_ts IS NULL
        AND ma.slack_deploy_notify_enabled = true
        AND ma.slack_deploy_channel_id IS NOT NULL
