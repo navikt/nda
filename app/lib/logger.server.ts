@@ -12,7 +12,28 @@ interface JobContext {
   debug: boolean
 }
 
+export interface DeploymentLogContext {
+  deployment_id: number
+  deployment_url: string
+  app_id: number
+  app_name: string
+  team_slug: string
+  environment_name: string
+  repository_id: number | null
+  github_repo: string | null
+  repository_code_delivery_id: number | null
+  commit_sha: string | null
+  pr_number: number | null
+  four_eyes_status: string
+  slack_channel_id?: string | null
+}
+
 const jobContextStorage = new AsyncLocalStorage<JobContext>()
+const deploymentLogContextStorage = new AsyncLocalStorage<DeploymentLogContext>()
+
+export function runWithDeploymentLogContext<T>(context: DeploymentLogContext, fn: () => Promise<T>): Promise<T> {
+  return deploymentLogContextStorage.run(context, fn)
+}
 
 export function runWithJobContext<T>(
   jobId: number,
@@ -131,39 +152,26 @@ export async function fetchWithLogging(
   }
 }
 
+function writeLog(level: 'info' | 'warn' | 'error' | 'debug', message: string, details?: Record<string, unknown>) {
+  const deployment = deploymentLogContextStorage.getStore()
+  winstonLogger[level](message, { trace_id: getTraceId(), ...details, ...getJobMeta(), ...deployment })
+  logToDb(level, message, deployment ? { ...details, ...deployment } : details)
+}
+
 export const logger = {
-  info(message: string, details?: Record<string, unknown>) {
-    winstonLogger.info(message, { trace_id: getTraceId(), ...details, ...getJobMeta() })
-    logToDb('info', message, details)
-  },
-  warn(message: string, details?: Record<string, unknown>) {
-    winstonLogger.warn(message, { trace_id: getTraceId(), ...details, ...getJobMeta() })
-    logToDb('warn', message, details)
-  },
+  info: (message: string, details?: Record<string, unknown>) => writeLog('info', message, details),
+  warn: (message: string, details?: Record<string, unknown>) => writeLog('warn', message, details),
   error(message: string, errorOrDetails?: unknown) {
-    const traceId = getTraceId()
-    const jobMeta = getJobMeta()
     if (errorOrDetails instanceof Error) {
-      winstonLogger.error(message, {
-        trace_id: traceId,
-        error: errorOrDetails.message,
-        stack_trace: errorOrDetails.stack,
-        ...jobMeta,
-      })
-      logToDb('error', message, {
+      writeLog('error', message, {
         error: errorOrDetails.message,
         stack_trace: errorOrDetails.stack,
       })
     } else if (errorOrDetails && typeof errorOrDetails === 'object') {
-      winstonLogger.error(message, { trace_id: traceId, ...(errorOrDetails as Record<string, unknown>), ...jobMeta })
-      logToDb('error', message, errorOrDetails as Record<string, unknown>)
+      writeLog('error', message, errorOrDetails as Record<string, unknown>)
     } else {
-      winstonLogger.error(message, { trace_id: traceId, ...jobMeta })
-      logToDb('error', message)
+      writeLog('error', message)
     }
   },
-  debug(message: string, details?: Record<string, unknown>) {
-    winstonLogger.debug(message, { trace_id: getTraceId(), ...details, ...getJobMeta() })
-    logToDb('debug', message, details)
-  },
+  debug: (message: string, details?: Record<string, unknown>) => writeLog('debug', message, details),
 }
