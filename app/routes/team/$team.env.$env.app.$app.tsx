@@ -13,6 +13,7 @@ import { getDevTeamsForApp } from '~/db/dev-teams.server'
 import { getMonitoredApplicationByIdentity, updateMonitoredApplication } from '~/db/monitored-applications.server'
 import { getMonorepoSiblings } from '~/db/monorepo.server'
 import { getEffectiveSettingsForApp } from '~/db/repositories.server'
+import { getSlackDeployNotificationFailures } from '~/db/slack-deploy-notification-failures.server'
 import { getLatestSyncJob, getObservedSyncIntervalMs, SYNC_INTERVAL_MS } from '~/db/sync-jobs.server'
 import { getUserIdentity } from '~/lib/auth.server'
 import { canAccessAppAdmin, resolveAppCapabilities, resolveRepositoryAdminAccess } from '~/lib/authorization.server'
@@ -72,6 +73,7 @@ export async function loader({ params, request, url }: Route.LoaderArgs) {
     observedVerifyIntervalMs,
     deploymentStats,
     effectiveSettings,
+    slackDeployFailures,
   ] = await Promise.all([
     capabilitiesPromise,
     canAccessAdminPromise,
@@ -85,6 +87,7 @@ export async function loader({ params, request, url }: Route.LoaderArgs) {
     observedVerifyIntervalMsPromise,
     deploymentStatsPromise,
     effectiveSettingsPromise,
+    getSlackDeployNotificationFailures(app.id),
   ])
 
   const canDeactivate = app.not_found_in_nais_at ? (capabilities?.canDeactivate ?? false) : false
@@ -115,6 +118,7 @@ export async function loader({ params, request, url }: Route.LoaderArgs) {
     historicalRepos,
     deploymentStats,
     alerts,
+    failedSlackDeployIds: slackDeployFailures.map(({ deployment_id }) => deployment_id),
     auditReports,
     monorepo,
     devTeams,

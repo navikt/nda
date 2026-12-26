@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
+  claimDeploymentForDeployNotify,
   getBaselineBoundaryForRepo,
   getDeploymentById,
   getDeploymentsNeedingDeployNotify,
@@ -9,6 +10,10 @@ import {
   upsertNaisApplyDeployment,
 } from '~/db/deployments.server'
 import { propagateVerificationToSiblings } from '~/db/monorepo.server'
+import {
+  getSlackDeployNotificationFailures,
+  recordSlackDeployNotificationFailure,
+} from '~/db/slack-deploy-notification-failures.server'
 import { APPROVED_STATUSES_SQL, PENDING_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { fetchVerificationData } from '~/lib/verification/fetch-data.server'
 import { seedApp, seedApplicationRepository, seedDeployment, seedRepository, truncateAllTables } from './helpers'
@@ -25,6 +30,112 @@ afterAll(async () => {
 
 afterEach(async () => {
   await truncateAllTables(pool)
+})
+
+describe('Slack deployment notification failures', () => {
+  const app = { teamSlug: 'team-1', appName: 'my-app', environment: 'prod-gcp' }
+  const channel = 'C01234567'
+  const newChannel = 'C07654321'
+
+  async function seedAppWithDeployNotifications() {
+    const appId = await seedApp(pool, app)
+    await pool.query(
+      `UPDATE monitored_applications
+       SET slack_deploy_notify_enabled = TRUE,
+           slack_deploy_channel_id = $2,
+           slack_deploy_notify_enabled_at = NOW() - INTERVAL '8 days'
+       WHERE id = $1`,
+      [appId, channel],
+    )
+    return appId
+  }
+
+  it('counts repeated failures per deployment and channel and retains history after a successful send', async () => {
+    const appId = await seedAppWithDeployNotifications()
+    const deploymentId = await seedDeployment(pool, { ...app, monitoredAppId: appId, fourEyesStatus: 'approved' })
+    await recordSlackDeployNotificationFailure(deploymentId, channel, 'channel_not_found')
+    await recordSlackDeployNotificationFailure(deploymentId, channel, 'not_in_channel')
+    await recordSlackDeployNotificationFailure(deploymentId, newChannel, 'channel_is_archived')
+
+    const currentFailure = {
+      deployment_id: deploymentId,
+      channel,
+      error_code: 'not_in_channel',
+      attempt_count: 2,
+    }
+    const otherFailure = {
+      deployment_id: deploymentId,
+      channel: newChannel,
+      error_code: 'channel_is_archived',
+      attempt_count: 1,
+    }
+    await expect(getSlackDeployNotificationFailures(appId)).resolves.toMatchObject([
+      { ...currentFailure, status: 'retrying' },
+    ])
+
+    await pool.query('UPDATE monitored_applications SET slack_deploy_channel_id = $2 WHERE id = $1', [
+      appId,
+      newChannel,
+    ])
+    await expect(getSlackDeployNotificationFailures(appId)).resolves.toMatchObject([
+      { ...otherFailure, status: 'retrying' },
+    ])
+    await expect(getSlackDeployNotificationFailures(appId, true)).resolves.toMatchObject([
+      { ...otherFailure, status: 'retrying' },
+      { ...currentFailure, status: 'stopped' },
+    ])
+
+    await claimDeploymentForDeployNotify(deploymentId, newChannel, '1798300800.000001')
+    await expect(getSlackDeployNotificationFailures(appId)).resolves.toEqual([])
+    const sentHistory = await getSlackDeployNotificationFailures(appId, true)
+    expect(sentHistory).toHaveLength(2)
+    expect(sentHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ...currentFailure, status: 'sent' }),
+        expect.objectContaining({ ...otherFailure, status: 'sent' }),
+      ]),
+    )
+  })
+
+  it('only exposes retry-eligible failures on the app page', async () => {
+    const appId = await seedAppWithDeployNotifications()
+    const recent = await seedDeployment(pool, { ...app, monitoredAppId: appId, fourEyesStatus: 'approved' })
+    const expired = await seedDeployment(pool, { ...app, monitoredAppId: appId, fourEyesStatus: 'approved' })
+    const suppressed = await seedDeployment(pool, { ...app, monitoredAppId: appId, fourEyesStatus: 'approved' })
+    const pending = await seedDeployment(pool, { ...app, monitoredAppId: appId, fourEyesStatus: 'pending' })
+    await pool.query(
+      `UPDATE deployments
+       SET created_at = NOW() - INTERVAL '7 days' + CASE WHEN id = $1 THEN INTERVAL '1 hour' ELSE INTERVAL '0 seconds' END
+       WHERE id IN ($1, $2)`,
+      [recent, expired],
+    )
+    await pool.query('UPDATE deployments SET slack_notifications_suppressed_at = NOW() WHERE id = $1', [suppressed])
+    for (const deploymentId of [recent, expired, suppressed, pending]) {
+      await recordSlackDeployNotificationFailure(deploymentId, channel, 'channel_not_found')
+    }
+
+    await expect(getDeploymentsNeedingDeployNotify()).resolves.toMatchObject([{ id: recent }])
+    await expect(getSlackDeployNotificationFailures(appId)).resolves.toMatchObject([
+      { deployment_id: recent, status: 'retrying' },
+    ])
+    const history = await getSlackDeployNotificationFailures(appId, true)
+    expect(new Map(history.map(({ deployment_id, status }) => [deployment_id, status]))).toEqual(
+      new Map([
+        [recent, 'retrying'],
+        [expired, 'stopped'],
+        [suppressed, 'stopped'],
+        [pending, 'stopped'],
+      ]),
+    )
+
+    await pool.query('UPDATE monitored_applications SET slack_deploy_notify_enabled = FALSE WHERE id = $1', [appId])
+    await expect(getDeploymentsNeedingDeployNotify()).resolves.toEqual([])
+    await expect(getSlackDeployNotificationFailures(appId)).resolves.toEqual([])
+    const disabledHistory = await getSlackDeployNotificationFailures(appId, true)
+    expect(new Map(disabledHistory.map(({ deployment_id, status }) => [deployment_id, status]))).toEqual(
+      new Map(history.map(({ deployment_id }) => [deployment_id, 'stopped'])),
+    )
+  })
 })
 
 describe('deployment queries', () => {

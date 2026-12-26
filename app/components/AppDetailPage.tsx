@@ -36,6 +36,7 @@ import { ExternalLink } from '~/components/ExternalLink'
 import { GithubVerificationProgress } from '~/components/GithubVerificationProgress'
 import { NotFoundInNaisNotice } from '~/components/NotFoundInNaisNotice'
 import { ReactivateAppNotice } from '~/components/ReactivateAppNotice'
+import { SlackDeployFailureNotice } from '~/components/SlackDeployFailureNotice'
 import { StatCard } from '~/components/StatCard'
 import { SYNC_JOB_STATUS_LABELS, type SyncJobStatus } from '~/db/sync-job-types'
 import { TIME_PERIOD_OPTIONS } from '~/lib/time-periods'
@@ -145,6 +146,7 @@ export interface AppDetailLoaderData {
   devTeams: AppDetailDevTeam[]
   latestSyncJob: AppDetailLatestSyncJob | null
   verificationProgress: AppDetailVerificationProgress
+  failedSlackDeployIds?: number[]
   verifyLimitPerCycle: number
   syncIntervalMs: number
 }
@@ -168,6 +170,7 @@ export function AppDetailPage({ loaderData, actionData, canAccessAdmin, canAcces
     historicalRepos,
     deploymentStats,
     alerts,
+    failedSlackDeployIds,
     auditReports,
     monorepo,
     devTeams,
@@ -255,6 +258,12 @@ export function AppDetailPage({ loaderData, actionData, canAccessAdmin, canAcces
       </HStack>
 
       <ActionAlert data={actionData} />
+
+      <SlackDeployFailureNotice
+        appUrl={appUrl}
+        failedDeploymentIds={failedSlackDeployIds}
+        canAccessAdmin={canAccessAdmin}
+      />
 
       {!app.is_active && <ReactivateAppNotice canReactivate={canReactivate} />}
 

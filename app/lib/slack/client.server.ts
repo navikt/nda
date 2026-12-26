@@ -7,6 +7,7 @@ import {
   getDeploymentsNeedingDeployNotify,
   getPreviousDeploymentForDiff,
 } from '~/db/deployments.server'
+import { recordSlackDeployNotificationFailure } from '~/db/slack-deploy-notification-failures.server'
 import {
   createSlackNotification,
   getSlackNotificationByMessage,
@@ -510,7 +511,12 @@ function getDeployNotificationLogContext(deployment: DeploymentForDeployNotify, 
   }
 }
 
-function getDeployNotificationErrorDetails(error: unknown) {
+function getDeployNotificationErrorDetails(error: unknown): {
+  log_type: string
+  error: string
+  stack_trace?: string
+  slack_error_code?: string
+} {
   if (!(error instanceof Error)) return { ...deployNotificationLogEvent, error: 'Unknown error' }
   const data = 'code' in error && error.code === 'slack_webapi_platform_error' && 'data' in error ? error.data : null
   return {
@@ -639,11 +645,15 @@ async function notifyNewDeploymentIfNeeded(
     )
     messageTs = result.ts || null
   } catch (error) {
-    logger.error('Failed to send deploy notification', getDeployNotificationErrorDetails(error))
+    const details = getDeployNotificationErrorDetails(error)
+    logger.error('Failed to send deploy notification', details)
+    await recordSlackDeployNotificationFailure(deployment.id, channelId, details.slack_error_code ?? 'send_failed')
     return false
   }
 
   if (!messageTs) {
+    logger.error('Slack did not return a message timestamp for the deploy notification', deployNotificationLogEvent)
+    await recordSlackDeployNotificationFailure(deployment.id, channelId, 'missing_message_ts')
     return false
   }
 

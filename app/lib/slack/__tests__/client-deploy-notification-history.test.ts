@@ -22,6 +22,11 @@ vi.mock('~/db/deployments.server', () => ({
 vi.mock('~/db/role-assignments.server', () => ({ getUserDevTeamsByRole: vi.fn() }))
 
 const createSlackNotificationMock = vi.fn()
+const recordSlackDeployNotificationFailureMock = vi.fn()
+
+vi.mock('~/db/slack-deploy-notification-failures.server', () => ({
+  recordSlackDeployNotificationFailure: recordSlackDeployNotificationFailureMock,
+}))
 
 vi.mock('~/db/slack-notifications.server', () => ({
   createSlackNotification: createSlackNotificationMock,
@@ -101,6 +106,7 @@ describe('sendPendingDeployNotifications', () => {
     getPreviousDeploymentForDiffMock.mockReset()
     getPreviousDeploymentForDiffMock.mockResolvedValue(null)
     createSlackNotificationMock.mockReset()
+    recordSlackDeployNotificationFailureMock.mockReset()
     loggerErrorMock.mockReset()
     loggerInfoMock.mockReset()
     logSyncJobMessageMock.mockClear()
@@ -131,6 +137,7 @@ describe('sendPendingDeployNotifications', () => {
     )
 
     expect(sentCount).toBe(1)
+    expect(recordSlackDeployNotificationFailureMock).not.toHaveBeenCalled()
     expect(createSlackNotificationMock).toHaveBeenCalledWith(
       expect.objectContaining({
         deploymentId: deployment.id,
@@ -173,6 +180,11 @@ describe('sendPendingDeployNotifications', () => {
 
     expect(await sendPendingDeployNotifications('https://nda.ansatt.nav.no/')).toBe(0)
     expect(claimDeploymentForDeployNotifyMock).not.toHaveBeenCalled()
+    expect(recordSlackDeployNotificationFailureMock).toHaveBeenCalledWith(
+      deployment.id,
+      deployment.slack_deploy_channel_id,
+      'channel_not_found',
+    )
     expect(loggerErrorMock).toHaveBeenCalledWith('Failed to send deploy notification', {
       trace_id: undefined,
       log_type: 'slack_deploy_notification',
