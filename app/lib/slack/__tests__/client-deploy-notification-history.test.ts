@@ -185,7 +185,7 @@ describe('sendPendingDeployNotifications', () => {
       deployment.slack_deploy_channel_id,
       'channel_not_found',
     )
-    expect(loggerErrorMock).toHaveBeenCalledWith('Failed to send deploy notification', {
+    expect(loggerInfoMock).toHaveBeenCalledWith('Failed to send deploy notification', {
       trace_id: undefined,
       log_type: 'slack_deploy_notification',
       deployment_id: 42501,
