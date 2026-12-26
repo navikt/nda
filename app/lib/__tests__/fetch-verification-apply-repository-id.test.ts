@@ -7,7 +7,7 @@ const {
   getEffectiveSettingsForApp,
   getRepositoryIdByGithubRepoId,
   getRepositoryIdentityById,
-  getBranchFromWorkflowRun,
+  getWorkflowRunResolution,
   getSingleCommitMessage,
   isCommitOnBranch,
   getPreviousDeployment,
@@ -24,7 +24,7 @@ const {
   getEffectiveSettingsForApp: vi.fn(),
   getRepositoryIdByGithubRepoId: vi.fn(),
   getRepositoryIdentityById: vi.fn(),
-  getBranchFromWorkflowRun: vi.fn(),
+  getWorkflowRunResolution: vi.fn(),
   getSingleCommitMessage: vi.fn(),
   isCommitOnBranch: vi.fn(),
   getPreviousDeployment: vi.fn(),
@@ -44,7 +44,7 @@ vi.mock('~/db/repositories.server', () => ({
   getRepositoryIdByGithubRepoId,
 }))
 vi.mock('~/lib/github', () => ({
-  getBranchFromWorkflowRun,
+  getWorkflowRunResolution,
   getSingleCommitMessage,
   isCommitOnBranch,
 }))
@@ -106,7 +106,7 @@ describe('fetchVerificationData for renamed Apply repositories', () => {
       mismatchedPrNumbers: [],
       derivedFromRaw: false,
     })
-    getBranchFromWorkflowRun.mockResolvedValue(null)
+    getWorkflowRunResolution.mockResolvedValue({ branchName: null, workflowTriggerConfig: null })
     fetchWorkflowTriggerConfig.mockResolvedValue(null)
     getSingleCommitMessage.mockResolvedValue(null)
     getCachedCommitChecks.mockResolvedValue({ isCached: true, commitChecks: null })

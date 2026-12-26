@@ -27,7 +27,6 @@ vi.mock('~/db/application-repositories.server', () => ({
 vi.mock('~/lib/github', async () => {
   const gitServer = await vi.importActual<typeof import('~/lib/github/git.server')>('~/lib/github/git.server')
   return {
-    getBranchFromWorkflowRun: vi.fn(),
     getChecksForCommit: mockGetChecksForCommit,
     getCommitsBetween: vi.fn(),
     getDetailedPullRequestInfo: vi.fn(),

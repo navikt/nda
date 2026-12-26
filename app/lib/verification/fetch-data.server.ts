@@ -7,7 +7,7 @@ import {
 } from '~/db/repositories.server'
 import { repositoryDeploymentSql } from '~/db/repository-deployment-sql'
 import { APPROVED_STATUSES_SQL } from '~/lib/four-eyes-status'
-import { getBranchFromWorkflowRun, getSingleCommitMessage, isCommitOnBranch } from '~/lib/github'
+import { getSingleCommitMessage, getWorkflowRunResolution, isCommitOnBranch } from '~/lib/github'
 import { getRepositoryIdentityById, type WorkflowRunResolution } from '~/lib/github/git.server'
 import { buildBranchMismatch } from './branch-mismatch'
 import { fetchCommitChecks, getCachedCommitChecks } from './fetch-data/commit-checks.server'
@@ -44,8 +44,9 @@ export async function fetchVerificationData(
   const deploymentResult = await pool.query<{
     deployment_source: string
     repository_id: number | null
+    created_at: Date
   }>(
-    `SELECT d.deployment_source, d.repository_id
+    `SELECT d.deployment_source, d.repository_id, d.created_at
      FROM deployments d
      WHERE d.id = $1`,
     [deploymentId],
@@ -213,21 +214,23 @@ export async function fetchVerificationData(
     }
   }
 
-  const detectedBranchName: string | undefined =
-    deployedPr?.metadata.headBranch ??
-    (resolvedWorkflowRun === undefined
-      ? await getBranchFromWorkflowRun(owner, repo, triggerUrl)
-      : resolvedWorkflowRun.branchName) ??
-    undefined
+  let workflowRunPromise: Promise<WorkflowRunResolution> | undefined
+  const loadWorkflowRun = () => {
+    workflowRunPromise ??= resolvedWorkflowRun
+      ? Promise.resolve(resolvedWorkflowRun)
+      : triggerUrl
+        ? getWorkflowRunResolution(owner, repo, triggerUrl, {
+            githubRepoId,
+            repositoryId: canonicalRepositoryId,
+            deploymentCreatedAt: deployment.created_at,
+            forceRefresh: options?.forceRefresh === true && !options.automaticWorkflowRunLookup,
+          })
+        : Promise.resolve({ branchName: null, workflowTriggerConfig: null })
+    return workflowRunPromise
+  }
 
-  const workflowTrigger = await fetchWorkflowTriggerConfig(
-    deploymentId,
-    owner,
-    repo,
-    triggerUrl,
-    options,
-    resolvedWorkflowRun,
-  )
+  const detectedBranchName = deployedPr?.metadata.headBranch ?? (await loadWorkflowRun()).branchName ?? undefined
+  const workflowTrigger = await fetchWorkflowTriggerConfig(deploymentId, triggerUrl, options, loadWorkflowRun)
 
   const rawFirstCommitMessage = await resolveRawCommitMessage({
     deployedPr,

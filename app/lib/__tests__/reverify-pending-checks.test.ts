@@ -114,6 +114,7 @@ describe('reverifyPendingChecks', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     )
     expect(mockRefreshChecksOnly).toHaveBeenNthCalledWith(
       2,
@@ -122,6 +123,7 @@ describe('reverifyPendingChecks', () => {
       'my-app',
       'abc123',
       7,
+      undefined,
       undefined,
       undefined,
       undefined,

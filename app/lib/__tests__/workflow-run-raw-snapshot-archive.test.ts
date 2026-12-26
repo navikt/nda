@@ -4,6 +4,7 @@ const mockReposGet = vi.fn()
 const mockGetWorkflowRun = vi.fn()
 const mockGetGitHubRateLimitRemaining = vi.fn()
 const mockGetGitHubRateLimitError = vi.fn()
+const mockGetGitHubAppInstallationId = vi.fn()
 
 vi.mock('~/lib/github/client.server', () => ({
   getGitHubClient: () => ({
@@ -16,6 +17,7 @@ vi.mock('~/lib/github/client.server', () => ({
   }),
   getGitHubRateLimitRemaining: () => mockGetGitHubRateLimitRemaining(),
   getGitHubRateLimitError: (error: unknown) => mockGetGitHubRateLimitError(error),
+  getGitHubAppInstallationId: () => mockGetGitHubAppInstallationId(),
   GITHUB_RATE_LIMIT_SAFETY_BUFFER: 200,
 }))
 
@@ -32,7 +34,11 @@ vi.mock('~/db/connection.server', () => ({
 }))
 
 import { pool } from '~/db/connection.server'
-import { fetchWorkflowRunSnapshotIfMissing, getWorkflowTriggerConfig } from '~/lib/github/git.server'
+import {
+  fetchWorkflowRunSnapshotIfMissing,
+  getWorkflowRunResolution,
+  getWorkflowTriggerConfig,
+} from '~/lib/github/git.server'
 
 const mockPoolQuery = pool.query as Mock
 
@@ -56,6 +62,89 @@ describe('getWorkflowTriggerConfig', () => {
     mockGetGitHubRateLimitError.mockReturnValue(null)
     mockPoolQuery.mockReset()
     mockPoolQuery.mockResolvedValue({ rows: [{ id: 1 }] })
+  })
+
+  describe('workflow run lookup state', () => {
+    const url = 'https://github.com/navikt/lookup-state/actions/runs/555'
+    const deploymentCreatedAt = new Date('2025-02-10T13:33:00Z')
+    const context = { githubRepoId: '999', deploymentCreatedAt }
+
+    beforeEach(() => {
+      mockGetWorkflowRun.mockReset()
+      mockPoolQuery.mockReset().mockResolvedValue({ rows: [{ suppressed: false }] })
+      mockGetGitHubAppInstallationId.mockReset().mockReturnValue(42)
+      mockReposGet.mockReset().mockResolvedValue({ data: { id: 999 } })
+    })
+
+    it('records a 404 and avoids the request once automatic lookups are suppressed', async () => {
+      mockGetWorkflowRun.mockRejectedValueOnce({
+        status: 404,
+        response: { status: 404, url: 'https://api.github.com/repos/navikt/lookup-state/actions/runs/555' },
+      })
+      mockPoolQuery.mockResolvedValueOnce({ rows: [{ suppressed: false }] })
+      mockPoolQuery.mockResolvedValueOnce({ rows: [{ stopped: true }] })
+      mockPoolQuery.mockResolvedValueOnce({ rows: [{ suppressed: true }] })
+
+      await expect(getWorkflowRunResolution('navikt', 'lookup-state', url, context)).resolves.toEqual({
+        workflowTriggerConfig: null,
+        branchName: null,
+      })
+      await getWorkflowRunResolution('navikt', 'lookup-state', url, context)
+
+      expect(mockGetWorkflowRun).toHaveBeenCalledOnce()
+      expect(mockPoolQuery).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('INSERT INTO github_workflow_run_unavailable'),
+        ['999', 42, 555, deploymentCreatedAt, expect.any(Date)],
+      )
+    })
+
+    it('bypasses suppression on manual refresh and records fresh access from a matching 200', async () => {
+      mockGetWorkflowRun.mockResolvedValueOnce({ status: 200, data: workflowRunData, headers: {} })
+      mockPoolQuery.mockResolvedValue({ rows: [{ suppressed: true }] })
+
+      await expect(
+        getWorkflowRunResolution('navikt', 'lookup-state', url, { ...context, forceRefresh: true }),
+      ).resolves.toMatchObject({ branchName: 'main' })
+      expect(mockGetWorkflowRun).toHaveBeenCalledOnce()
+      expect(mockPoolQuery).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('INSERT INTO github_workflow_run_access'),
+        ['999', 42, 555, deploymentCreatedAt, expect.any(Date)],
+      )
+    })
+
+    it.each([429, 503])('does not store suppression for HTTP %s', async (status) => {
+      mockGetWorkflowRun.mockRejectedValueOnce({ status })
+      await getWorkflowRunResolution('navikt', 'lookup-state', url, context)
+      expect(mockPoolQuery).toHaveBeenCalledOnce()
+    })
+
+    it('does not store suppression when GitHub returns 404 while creating the installation token', async () => {
+      mockGetWorkflowRun.mockRejectedValueOnce({
+        status: 404,
+        response: { status: 404, url: 'https://api.github.com/app/installations/42/access_tokens' },
+      })
+      await getWorkflowRunResolution('navikt', 'lookup-state', url, context)
+      expect(mockPoolQuery).toHaveBeenCalledOnce()
+    })
+
+    it('does not use a successful response from another repository as evidence', async () => {
+      mockGetWorkflowRun.mockResolvedValueOnce({
+        status: 200,
+        data: { ...workflowRunData, repository: { id: 123 } },
+        headers: {},
+      })
+      await expect(getWorkflowRunResolution('navikt', 'lookup-state', url, context)).resolves.toMatchObject({
+        branchName: null,
+      })
+      expect(mockPoolQuery).toHaveBeenCalledOnce()
+    })
+
+    it('does not query GitHub for a workflow URL on a different repository', async () => {
+      await getWorkflowRunResolution('navikt', 'other', url, context)
+      expect(mockGetWorkflowRun).not.toHaveBeenCalled()
+    })
   })
 
   it('archives the raw workflow run response after a fresh fetch', async () => {

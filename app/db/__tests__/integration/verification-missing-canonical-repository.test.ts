@@ -8,7 +8,7 @@ const {
   fetchCommitChecks,
   fetchDeployedPrData,
   fetchWorkflowTriggerConfig,
-  getBranchFromWorkflowRun,
+  getWorkflowRunResolution,
   getCachedCommitChecks,
   getPreviousDeployment,
   getSingleCommitMessage,
@@ -17,7 +17,7 @@ const {
   fetchCommitChecks: vi.fn(),
   fetchDeployedPrData: vi.fn(),
   fetchWorkflowTriggerConfig: vi.fn(),
-  getBranchFromWorkflowRun: vi.fn(),
+  getWorkflowRunResolution: vi.fn(),
   getCachedCommitChecks: vi.fn(),
   getPreviousDeployment: vi.fn(),
   getSingleCommitMessage: vi.fn(),
@@ -25,7 +25,7 @@ const {
 }))
 
 vi.mock('~/lib/github', () => ({
-  getBranchFromWorkflowRun,
+  getWorkflowRunResolution,
   getSingleCommitMessage,
   isCommitOnBranch,
 }))
@@ -65,7 +65,7 @@ beforeEach(() => {
     derivedFromRaw: false,
   })
   fetchWorkflowTriggerConfig.mockResolvedValue(null)
-  getBranchFromWorkflowRun.mockResolvedValue(null)
+  getWorkflowRunResolution.mockResolvedValue({ branchName: null, workflowTriggerConfig: null })
   getCachedCommitChecks.mockResolvedValue({ isCached: true, commitChecks: null })
   getPreviousDeployment.mockResolvedValue(null)
   getSingleCommitMessage.mockResolvedValue(null)

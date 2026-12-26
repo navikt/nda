@@ -249,6 +249,7 @@ describe('fetchVerificationDataForRepository', () => {
       rows: [
         {
           deployment_id: 1,
+          created_at: new Date('2026-12-01T09:00:00Z'),
           detected_github_owner: 'navikt',
           detected_github_repo_name: 'nda',
           github_owner: 'navikt',
@@ -277,6 +278,7 @@ describe('fetchVerificationDataForRepository', () => {
       'nda',
       'https://github.com/navikt/nda/actions/runs/12345',
       '987654321',
+      new Date('2026-12-01T09:00:00Z'),
     )
     expect(result.workflowRunSnapshotsFetched).toBe(1)
     expect(result.workflowRunSnapshotsAvailable).toBe(1)
@@ -307,6 +309,7 @@ describe('fetchVerificationDataForRepository', () => {
       'current-name',
       'https://github.com/navikt/current-name/actions/runs/12345',
       '987654321',
+      undefined,
     )
   })
 
@@ -334,6 +337,7 @@ describe('fetchVerificationDataForRepository', () => {
       'current-name',
       'https://github.com/navikt/current-name/actions/runs/12345',
       '987654321',
+      undefined,
     )
   })
 

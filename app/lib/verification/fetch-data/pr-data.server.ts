@@ -183,6 +183,7 @@ export async function refreshDisplayData(
 
 export interface FetchOptions {
   forceRefresh?: boolean
+  automaticWorkflowRunLookup?: boolean
   failOnPrRefreshError?: boolean
   refreshDisplayData?: boolean
   githubRepoId?: number | string

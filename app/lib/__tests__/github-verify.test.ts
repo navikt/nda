@@ -437,9 +437,11 @@ describe('verifyDeploymentsFourEyes', () => {
       rows: [
         {
           id: 12,
+          created_at: new Date('2026-01-15T10:00:00Z'),
           commit_sha: 'a'.repeat(40),
           deployment_source: 'nais_apply',
           github_repo_id: '12345',
+          repository_id: 9,
           detected_github_owner: 'navikt',
           detected_github_repo_name: 'current-name',
           claim_github_owner: 'navikt',
@@ -469,6 +471,7 @@ describe('verifyDeploymentsFourEyes', () => {
       null,
       undefined,
       '12345',
+      { githubRepoId: '12345', repositoryId: 9, deploymentCreatedAt: new Date('2026-01-15T10:00:00Z') },
     )
     expect(result).toEqual({ fetched: 1, errors: 0 })
   })

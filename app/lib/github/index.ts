@@ -4,11 +4,11 @@ export {
   getGitHubRateLimitRemaining,
 } from './client.server'
 export {
-  getBranchFromWorkflowRun,
   getCommitAncestryStatus,
   getCommitsBetween,
   getRepositoryId,
   getSingleCommitMessage,
+  getWorkflowRunResolution,
   getWorkflowTriggerConfig,
   haveSameCommitTree,
   isCommitOnBranch,

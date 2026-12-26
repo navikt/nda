@@ -44,9 +44,11 @@ export const CHECKS_REVERIFY_LIMIT_PER_APP = 50
 
 interface PendingChecksRow {
   id: number
+  created_at: Date
   commit_sha: string
   deployment_source: string
   github_repo_id: string | null
+  repository_id: number | null
   detected_github_owner: string
   detected_github_repo_name: string
   claim_github_owner: string
@@ -69,7 +71,7 @@ export async function reverifyPendingChecks(
   const giveUpBefore = new Date(Date.now() - CHECKS_REVERIFY_GIVE_UP_MS)
 
   const { rows } = await pool.query<PendingChecksRow>(
-    `SELECT d.id, d.commit_sha,
+    `SELECT d.id, d.created_at, d.commit_sha, d.repository_id,
             CASE WHEN d.deployment_source = 'nais_apply' THEN r.github_owner ELSE d.detected_github_owner END
               AS detected_github_owner,
             CASE WHEN d.deployment_source = 'nais_apply' THEN r.github_repo_name ELSE d.detected_github_repo_name END
@@ -143,6 +145,13 @@ export async function reverifyPendingChecks(
         deployment.workflow_trigger_config,
         undefined,
         deployment.deployment_source === 'nais_apply' ? (deployment.github_repo_id ?? undefined) : undefined,
+        deployment.github_repo_id
+          ? {
+              githubRepoId: deployment.github_repo_id,
+              repositoryId: deployment.repository_id,
+              deploymentCreatedAt: deployment.created_at,
+            }
+          : undefined,
       )
       fetched++
     } catch (error) {

@@ -7,7 +7,7 @@ import {
   WORKFLOW_TRIGGER_CONFIG_SCHEMA_VERSION,
   type WorkflowTriggerConfig,
 } from '~/lib/github'
-import type { WorkflowRunResolution } from '~/lib/github/git.server'
+import type { WorkflowRunLookupContext, WorkflowRunResolution } from '~/lib/github/git.server'
 import { logger } from '~/lib/logger.server'
 import { updateDeploymentCommitChecks } from '../store-data.server'
 import type { VerificationInput } from '../types'
@@ -97,9 +97,17 @@ export async function refreshCommitChecksOnly(
   cachedWorkflowTrigger?: WorkflowTriggerConfig | null,
   resolvedWorkflowRun?: WorkflowRunResolution,
   githubRepoId?: number | string,
+  workflowLookup?: WorkflowRunLookupContext,
 ): Promise<CommitChecksFetchResult> {
   const fallbackSha = await resolvePrHeadShaFallback(owner, repo, githubPrNumber, githubRepoId)
-  const checkSuiteId = await resolveCheckSuiteId(owner, repo, triggerUrl, cachedWorkflowTrigger, resolvedWorkflowRun)
+  const checkSuiteId = await resolveCheckSuiteId(
+    owner,
+    repo,
+    triggerUrl,
+    cachedWorkflowTrigger,
+    resolvedWorkflowRun,
+    workflowLookup,
+  )
   const result = await fetchCommitChecks(owner, repo, commitSha, fallbackSha, checkSuiteId)
   await updateDeploymentCommitChecks(deploymentId, result.commitChecks, result.attempted)
   return result
@@ -111,6 +119,7 @@ async function resolveCheckSuiteId(
   triggerUrl: string | null | undefined,
   cachedWorkflowTrigger: WorkflowTriggerConfig | null | undefined,
   resolvedWorkflowRun?: WorkflowRunResolution,
+  workflowLookup?: WorkflowRunLookupContext,
 ): Promise<number | null> {
   if (cachedWorkflowTrigger?.schemaVersion === WORKFLOW_TRIGGER_CONFIG_SCHEMA_VERSION) {
     return cachedWorkflowTrigger.checkSuiteId
@@ -119,7 +128,9 @@ async function resolveCheckSuiteId(
     return resolvedWorkflowRun.workflowTriggerConfig?.checkSuiteId ?? null
   }
   if (!triggerUrl) return null
-  const workflowTrigger = await getWorkflowTriggerConfig(owner, repo, triggerUrl)
+  const workflowTrigger = workflowLookup
+    ? await getWorkflowTriggerConfig(owner, repo, triggerUrl, workflowLookup)
+    : await getWorkflowTriggerConfig(owner, repo, triggerUrl)
   return workflowTrigger?.checkSuiteId ?? null
 }
 

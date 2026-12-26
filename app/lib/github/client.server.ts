@@ -11,6 +11,7 @@ type GitHubRateLimitStatus = {
 }
 
 let octokit: Octokit | null = null
+let appInstallationId: number | null = null
 let requestCount = 0
 let lastKnownRateLimitRemaining: number | null = null
 let lastKnownRateLimitStatus: GitHubRateLimitStatus | null = null
@@ -171,6 +172,10 @@ function getGitHubRequestId(headers: Record<string, unknown> | undefined): strin
   return typeof id === 'string' && /^[\da-f:]+$/i.test(id) ? id : undefined
 }
 
+export function getGitHubAppInstallationId(): number | null {
+  return appInstallationId
+}
+
 export function getGitHubClient(): Octokit {
   if (!octokit) {
     const appId = process.env.GITHUB_APP_ID
@@ -192,15 +197,19 @@ export function getGitHubClient(): Octokit {
         decodedPrivateKey = Buffer.from(privateKey, 'base64').toString('utf-8')
       }
 
+      const numericInstallationId = parseInt(installationId, 10)
       octokit = new Octokit({
         authStrategy: createAppAuth,
         auth: {
           appId: parseInt(appId, 10),
           privateKey: decodedPrivateKey,
-          installationId: parseInt(installationId, 10),
+          installationId: numericInstallationId,
         },
         log,
       })
+      if (Number.isSafeInteger(numericInstallationId) && numericInstallationId > 0) {
+        appInstallationId = numericInstallationId
+      }
     } else if (pat) {
       logger.info('🔑 Using Personal Access Token authentication')
 
