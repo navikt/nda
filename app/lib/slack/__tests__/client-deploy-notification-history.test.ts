@@ -36,9 +36,10 @@ vi.mock('~/db/user-github-lookups.server', () => ({
 }))
 
 const loggerErrorMock = vi.fn()
+const loggerInfoMock = vi.fn()
 
 vi.mock('~/lib/logger.server', () => ({
-  logger: { info: vi.fn(), error: loggerErrorMock, warn: vi.fn() },
+  logger: { info: loggerInfoMock, error: loggerErrorMock, warn: vi.fn() },
   logOutgoingHttp: vi.fn(),
 }))
 
@@ -74,6 +75,9 @@ function buildDeployment(overrides: Record<string, unknown> = {}) {
     team_slug: 'pensjondeployer',
     environment_name: 'prod-fss',
     app_name: 'pensjon-pen',
+    repository_id: null,
+    github_repo: null,
+    repository_code_delivery_id: null,
     slack_deploy_channel_id: 'C0DEPLOY123',
     slack_deploy_notify_enabled: true,
     ...overrides,
@@ -91,6 +95,7 @@ describe('sendPendingDeployNotifications', () => {
     getPreviousDeploymentForDiffMock.mockResolvedValue(null)
     createSlackNotificationMock.mockReset()
     loggerErrorMock.mockReset()
+    loggerInfoMock.mockReset()
     process.env.SLACK_BOT_TOKEN = 'xoxb-test'
     process.env.SLACK_APP_TOKEN = 'xapp-test'
   })
@@ -123,6 +128,54 @@ describe('sendPendingDeployNotifications', () => {
         notificationType: 'deploy',
       }),
     )
+    expect(loggerInfoMock).toHaveBeenCalledWith(
+      'Deploy notification sent',
+      expect.objectContaining({ log_type: 'slack_deploy_notification', deployment_id: deployment.id }),
+    )
+  })
+
+  it('logs the deployment, repository, delivery and Slack error when posting the notification fails', async () => {
+    const deployment = buildDeployment({
+      id: 42501,
+      team_slug: 'pensjonselvbetjening',
+      environment_name: 'prod-gcp',
+      app_name: 'alderspensjon-endringssoknad-backend',
+      repository_id: 42,
+      github_repo: 'navikt/alderspensjon-endringssoknad',
+      repository_code_delivery_id: 51,
+      github_pr_number: 17,
+    })
+    getDeploymentsNeedingDeployNotifyMock.mockResolvedValue([deployment])
+    const error = Object.assign(new Error('An API error occurred: channel_not_found'), {
+      code: 'slack_webapi_platform_error',
+      data: { error: 'channel_not_found', response_metadata: { messages: ['not logged'] } },
+    })
+    postMessageMock.mockRejectedValue(error)
+
+    const { sendPendingDeployNotifications } = await getClientModule()
+
+    expect(await sendPendingDeployNotifications('https://nda.ansatt.nav.no/')).toBe(0)
+    expect(claimDeploymentForDeployNotifyMock).not.toHaveBeenCalled()
+    expect(loggerErrorMock).toHaveBeenCalledWith('Failed to send deploy notification', {
+      log_type: 'slack_deploy_notification',
+      deployment_id: 42501,
+      deployment_url:
+        'https://nda.ansatt.nav.no/team/pensjonselvbetjening/env/prod-gcp/app/alderspensjon-endringssoknad-backend/deployments/42501',
+      app_id: deployment.monitored_app_id,
+      app_name: deployment.app_name,
+      team_slug: deployment.team_slug,
+      environment_name: deployment.environment_name,
+      repository_id: 42,
+      github_repo: 'navikt/alderspensjon-endringssoknad',
+      repository_code_delivery_id: 51,
+      commit_sha: deployment.commit_sha,
+      pr_number: 17,
+      four_eyes_status: deployment.four_eyes_status,
+      slack_channel_id: deployment.slack_deploy_channel_id,
+      slack_error_code: 'channel_not_found',
+      error: error.message,
+      stack_trace: error.stack,
+    })
   })
 
   it('does not fail the notification when recording history throws', async () => {
@@ -213,8 +266,8 @@ describe('sendPendingDeployNotifications', () => {
     const blocks = JSON.stringify(postMessageMock.mock.calls[0][0].blocks)
     expect(blocks).toContain('https://github.com/navikt/pensjon-pen/commit/abc1234def5678901234567890abcdef1234567')
     expect(loggerErrorMock).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to resolve previous deployment for GitHub link'),
-      expect.any(Error),
+      'Failed to resolve previous deployment for GitHub link',
+      expect.objectContaining({ deployment_id: deployment.id, error: 'db unavailable' }),
     )
   })
 

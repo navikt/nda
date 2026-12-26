@@ -1,10 +1,9 @@
 import { App, type BlockAction, LogLevel } from '@slack/bolt'
 import type { KnownBlock } from '@slack/types'
+import type { DeploymentForDeployNotify } from '~/db/deployments/notifications.server'
 import {
   claimDeploymentForDeployNotify,
   claimDeploymentForSlackNotification,
-  type DeploymentWithApp,
-  type GitHubPRData,
   getDeploymentsNeedingDeployNotify,
   getPreviousDeploymentForDiff,
 } from '~/db/deployments.server'
@@ -488,29 +487,43 @@ export async function notifyDeploymentIfNeeded(
   return true
 }
 
+function getDeployNotificationLogContext(deployment: DeploymentForDeployNotify, baseUrl: string) {
+  const team = encodeURIComponent(deployment.team_slug)
+  const env = encodeURIComponent(deployment.environment_name)
+  const app = encodeURIComponent(deployment.app_name)
+  return {
+    log_type: 'slack_deploy_notification',
+    deployment_id: deployment.id,
+    deployment_url: `${baseUrl.replace(/\/+$/, '')}/team/${team}/env/${env}/app/${app}/deployments/${deployment.id}`,
+    app_id: deployment.monitored_app_id,
+    app_name: deployment.app_name,
+    team_slug: deployment.team_slug,
+    environment_name: deployment.environment_name,
+    repository_id: deployment.repository_id,
+    github_repo: deployment.github_repo,
+    repository_code_delivery_id: deployment.repository_code_delivery_id,
+    commit_sha: deployment.commit_sha,
+    pr_number: deployment.github_pr_number,
+    four_eyes_status: deployment.four_eyes_status,
+    slack_channel_id: deployment.slack_deploy_channel_id,
+  }
+}
+
+function getDeployNotificationErrorDetails(error: unknown) {
+  if (!(error instanceof Error)) return { error: 'Unknown error' }
+  const data = 'code' in error && error.code === 'slack_webapi_platform_error' && 'data' in error ? error.data : null
+  return {
+    error: error.message,
+    stack_trace: error.stack,
+    ...(data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+      ? { slack_error_code: data.error }
+      : {}),
+  }
+}
+
 async function notifyNewDeploymentIfNeeded(
-  deployment: {
-    id: number
-    monitored_app_id: number
-    commit_sha: string | null
-    deployer_username: string | null
-    github_pr_number: number | null
-    github_pr_url: string | null
-    github_pr_data: GitHubPRData | null
-    four_eyes_status: string
-    title: string | null
-    branch_name: string | null
-    slack_deploy_message_ts: string | null
-    team_slug: string
-    environment_name: string
-    app_name: string
-    detected_github_owner: string | null
-    detected_github_repo_name: string | null
-    audit_start_year?: number | null
-    slack_deploy_channel_id?: string | null
-    slack_deploy_notify_enabled?: boolean
-  },
-  baseUrl: string,
+  deployment: DeploymentForDeployNotify,
+  logContext: ReturnType<typeof getDeployNotificationLogContext>,
 ): Promise<boolean> {
   if (deployment.slack_deploy_message_ts) {
     return false
@@ -551,7 +564,10 @@ async function notifyNewDeploymentIfNeeded(
         }
       }
     } catch (error) {
-      logger.error(`Failed to resolve Slack mentions for deployment ${deployment.id}:`, error)
+      logger.error('Failed to resolve Slack mentions for deployment', {
+        ...logContext,
+        ...getDeployNotificationErrorDetails(error),
+      })
     }
   }
 
@@ -571,7 +587,10 @@ async function notifyNewDeploymentIfNeeded(
           ? `${repoBase}/compare/${previousDeployment.commit_sha}...${deployment.commit_sha}`
           : `${repoBase}/commit/${deployment.commit_sha}`
     } catch (error) {
-      logger.error(`Failed to resolve previous deployment for GitHub link ${deployment.id}:`, error)
+      logger.error('Failed to resolve previous deployment for GitHub link', {
+        ...logContext,
+        ...getDeployNotificationErrorDetails(error),
+      })
       githubUrl = `${repoBase}/commit/${deployment.commit_sha}`
     }
   }
@@ -583,7 +602,7 @@ async function notifyNewDeploymentIfNeeded(
     teamSlug: deployment.team_slug,
     commitSha: deployment.commit_sha || 'unknown',
     deployerUsername: deployment.deployer_username || 'ukjent',
-    detailsUrl: `${baseUrl}/team/${deployment.team_slug}/env/${deployment.environment_name}/app/${deployment.app_name}/deployments/${deployment.id}`,
+    detailsUrl: logContext.deployment_url,
     fourEyesStatus: deployment.four_eyes_status,
     branchName: prData?.head_branch || deployment.branch_name || undefined,
     commitsCount: prData?.commits_count,
@@ -624,7 +643,7 @@ async function notifyNewDeploymentIfNeeded(
     )
     messageTs = result.ts || null
   } catch (error) {
-    logger.error(`Failed to send deploy notification for deployment ${deployment.id}:`, error)
+    logger.error('Failed to send deploy notification', { ...logContext, ...getDeployNotificationErrorDetails(error) })
     return false
   }
 
@@ -658,10 +677,13 @@ async function notifyNewDeploymentIfNeeded(
       notificationType: 'deploy',
     })
   } catch (error) {
-    logger.error(`Failed to record deploy notification history for deployment ${deployment.id}:`, error)
+    logger.error('Failed to record deploy notification history', {
+      ...logContext,
+      ...getDeployNotificationErrorDetails(error),
+    })
   }
 
-  logger.info(`Deploy notification sent for deployment ${deployment.id} to channel ${channelId}`)
+  logger.info('Deploy notification sent', logContext)
   return true
 }
 
@@ -673,17 +695,17 @@ export async function sendPendingDeployNotifications(baseUrl: string): Promise<n
 
   let sentCount = 0
   for (const deployment of deployments) {
+    const logContext = getDeployNotificationLogContext(deployment, baseUrl)
     try {
-      const row = deployment as DeploymentWithApp & {
-        slack_deploy_channel_id: string | null
-        slack_deploy_notify_enabled: boolean
-      }
-      const sent = await notifyNewDeploymentIfNeeded(row, baseUrl)
+      const sent = await notifyNewDeploymentIfNeeded(deployment, logContext)
       if (sent) {
         sentCount++
       }
     } catch (error) {
-      logger.error(`Failed to send deploy notification for deployment ${deployment.id}:`, error)
+      logger.error('Failed to process deploy notification', {
+        ...logContext,
+        ...getDeployNotificationErrorDetails(error),
+      })
     }
   }
 
