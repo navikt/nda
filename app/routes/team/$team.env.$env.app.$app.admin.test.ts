@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('~/db/slack-deploy-notification-failures.server', () => ({
+  getSlackDeployNotificationFailures: vi.fn().mockResolvedValue([]),
+}))
+
 const {
   mockRequireAppAdminAccess,
   mockCanAccessRepositorySettingsAdmin,

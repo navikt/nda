@@ -10,6 +10,7 @@ import { getAppConfigAuditLog } from '~/db/app-settings.server'
 import { getAuditReportsForAppAdmin } from '~/db/audit-reports.server'
 import { getNaisApplyActivitySyncState } from '~/db/nais-apply-activity.server'
 import { getEffectiveSettingsForApp, getRepositoryById } from '~/db/repositories.server'
+import { getSlackDeployNotificationFailures } from '~/db/slack-deploy-notification-failures.server'
 import { getUsersByIdentifiers } from '~/db/user-github-lookups.server'
 import type { AuditReportAssessmentModel } from '~/lib/audit-report-model'
 import { requireAppAdminAccess, resolveRepositoryAdminAccess } from '~/lib/authorization.server'
@@ -34,14 +35,21 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const isProdApp = app.environment_name.startsWith('prod-')
 
-  const [effectiveSettings, recentConfigChanges, applicationReports, repositoryReports, naisApplySyncState] =
-    await Promise.all([
-      getEffectiveSettingsForApp(app.id),
-      getAppConfigAuditLog(app.id, { limit: 10 }),
-      getAuditReportsForAppAdmin(app.id),
-      getAuditReportsForAppAdmin(app.id, 'repository'),
-      getNaisApplyActivitySyncState(app.id),
-    ])
+  const [
+    effectiveSettings,
+    recentConfigChanges,
+    applicationReports,
+    repositoryReports,
+    naisApplySyncState,
+    slackDeployFailures,
+  ] = await Promise.all([
+    getEffectiveSettingsForApp(app.id),
+    getAppConfigAuditLog(app.id, { limit: 10 }),
+    getAuditReportsForAppAdmin(app.id),
+    getAuditReportsForAppAdmin(app.id, 'repository'),
+    getNaisApplyActivitySyncState(app.id),
+    getSlackDeployNotificationFailures(app.id, true),
+  ])
   const auditReports = [...applicationReports, ...repositoryReports]
   const auditStartYear = effectiveSettings.auditStartYear
   const repositoryId = effectiveSettings.repositoryId
@@ -79,6 +87,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     canAccessRepoAdminPage,
     recentConfigChanges,
     auditReports,
+    slackDeployFailures,
     naisApplySyncState: {
       initialHistorySyncedAt: naisApplySyncState?.initial_history_synced_at?.toISOString() ?? null,
       lastSyncedAt: naisApplySyncState?.last_synced_at?.toISOString() ?? null,
@@ -99,6 +108,7 @@ export default function AppAdmin({ loaderData, actionData }: Route.ComponentProp
     canAccessRepoAdminPage,
     recentConfigChanges,
     auditReports,
+    slackDeployFailures,
     naisApplySyncState,
     isProdApp,
     displayNameMap,
@@ -280,7 +290,7 @@ export default function AppAdmin({ loaderData, actionData }: Route.ComponentProp
 
       <SlackConfigSettings app={app} />
 
-      <DeployNotificationSettings app={app} />
+      <DeployNotificationSettings app={app} failures={slackDeployFailures} />
 
       <NaisApplyStatus syncState={naisApplySyncState} />
 

@@ -1,5 +1,6 @@
 import { BodyShort, Box, Button, Heading, HStack, Switch, TextField, VStack } from '@navikt/ds-react'
 import { Form } from 'react-router'
+import { SlackDeployFailureNotice, type SlackDeployFailureNoticeProps } from '~/components/SlackDeployFailureNotice'
 import { SLACK_CHANNEL_INVITE_HINT } from '~/lib/slack/config-setting-keys'
 import type { Route } from '../+types/$team.env.$env.app.$app.admin'
 import { SlackHistoryLink } from './SlackHistoryLink'
@@ -8,11 +9,20 @@ type LoaderData = Route.ComponentProps['loaderData']
 
 type DeployNotificationSettingsProps = {
   app: LoaderData['app']
+  failures?: SlackDeployFailureNoticeProps['history']
 }
 
-export function DeployNotificationSettings({ app }: DeployNotificationSettingsProps) {
+export function DeployNotificationSettings({ app, failures }: DeployNotificationSettingsProps) {
+  const appUrl = `/team/${app.team_slug}/env/${app.environment_name}/app/${app.app_name}`
   return (
-    <Box padding="space-24" borderRadius="8" background="raised" borderColor="neutral-subtle" borderWidth="1">
+    <Box
+      id="deployment-varsler"
+      padding="space-24"
+      borderRadius="8"
+      background="raised"
+      borderColor="neutral-subtle"
+      borderWidth="1"
+    >
       <VStack gap="space-16">
         <HStack gap="space-8" align="center" justify="space-between">
           <div>
@@ -26,6 +36,8 @@ export function DeployNotificationSettings({ app }: DeployNotificationSettingsPr
           </div>
           <SlackHistoryLink teamSlug={app.team_slug} environmentName={app.environment_name} appName={app.app_name} />
         </HStack>
+
+        <SlackDeployFailureNotice appUrl={appUrl} history={failures} />
 
         <Form method="post">
           <input type="hidden" name="action" value="update_slack_deploy_config" />
