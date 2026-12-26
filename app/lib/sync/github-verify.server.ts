@@ -7,6 +7,7 @@ import {
   updateDeploymentFourEyes,
 } from '~/db/deployments.server'
 import { PrRawSnapshotUnicodeError } from '~/db/pr-raw-snapshot-diagnostics.server'
+import { repositoryDeploymentSql } from '~/db/repository-deployment-sql'
 import {
   deferSiblingWork,
   getDueSiblingWaiters,
@@ -71,19 +72,35 @@ export async function reverifyPendingChecks(
   const giveUpBefore = new Date(Date.now() - CHECKS_REVERIFY_GIVE_UP_MS)
 
   const { rows } = await pool.query<PendingChecksRow>(
-    `SELECT d.id, d.created_at, d.commit_sha, d.repository_id,
+    `SELECT d.id, d.created_at, d.commit_sha, COALESCE(d.repository_id, legacy_repo.id) AS repository_id,
             CASE WHEN d.deployment_source = 'nais_apply' THEN r.github_owner ELSE d.detected_github_owner END
               AS detected_github_owner,
             CASE WHEN d.deployment_source = 'nais_apply' THEN r.github_repo_name ELSE d.detected_github_repo_name END
               AS detected_github_repo_name,
             d.detected_github_owner AS claim_github_owner,
             d.detected_github_repo_name AS claim_github_repo_name,
-            d.deployment_source, r.github_repo_id,
+            d.deployment_source, COALESCE(r.github_repo_id, legacy_repo.github_repo_id) AS github_repo_id,
             d.github_pr_number,
             d.trigger_url, d.workflow_trigger_config
      FROM deployments d
      JOIN monitored_applications ma ON ma.id = d.monitored_app_id
      LEFT JOIN repositories r ON r.id = d.repository_id
+     LEFT JOIN LATERAL (
+       SELECT linked.id, linked.github_repo_id
+       FROM repositories linked
+       WHERE d.repository_id IS NULL
+         AND d.deployment_source != 'nais_apply'
+         AND linked.github_repo_id = (
+           SELECT MIN(ar.github_repo_id)
+           FROM application_repositories ar
+           WHERE ar.monitored_app_id = d.monitored_app_id
+             AND ar.github_owner = d.detected_github_owner
+             AND ar.github_repo_name = d.detected_github_repo_name
+             AND ar.status IN ('active', 'historical')
+           HAVING COUNT(DISTINCT ar.github_repo_id) = 1
+         )
+         AND ${repositoryDeploymentSql('linked.id')}
+     ) legacy_repo ON TRUE
      WHERE d.monitored_app_id = $1
        AND (d.deployment_source != 'nais_apply' OR (d.repository_id IS NOT NULL AND r.id IS NOT NULL))
        AND d.commit_checks_checked_at IS NULL

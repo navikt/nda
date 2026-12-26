@@ -5,6 +5,7 @@ const mockGetWorkflowRun = vi.fn()
 const mockGetGitHubRateLimitRemaining = vi.fn()
 const mockGetGitHubRateLimitError = vi.fn()
 const mockGetGitHubAppInstallationId = vi.fn()
+const mockRequest = vi.fn()
 
 vi.mock('~/lib/github/client.server', () => ({
   getGitHubClient: () => ({
@@ -14,6 +15,7 @@ vi.mock('~/lib/github/client.server', () => ({
     actions: {
       getWorkflowRun: mockGetWorkflowRun,
     },
+    request: mockRequest,
   }),
   getGitHubRateLimitRemaining: () => mockGetGitHubRateLimitRemaining(),
   getGitHubRateLimitError: (error: unknown) => mockGetGitHubRateLimitError(error),
@@ -60,6 +62,8 @@ describe('getWorkflowTriggerConfig', () => {
     mockGetGitHubRateLimitRemaining.mockReturnValue(null)
     mockGetGitHubRateLimitError.mockReset()
     mockGetGitHubRateLimitError.mockReturnValue(null)
+    mockGetGitHubAppInstallationId.mockReset()
+    mockRequest.mockReset()
     mockPoolQuery.mockReset()
     mockPoolQuery.mockResolvedValue({ rows: [{ id: 1 }] })
   })
@@ -74,6 +78,7 @@ describe('getWorkflowTriggerConfig', () => {
       mockPoolQuery.mockReset().mockResolvedValue({ rows: [{ suppressed: false }] })
       mockGetGitHubAppInstallationId.mockReset().mockReturnValue(42)
       mockReposGet.mockReset().mockResolvedValue({ data: { id: 999 } })
+      mockRequest.mockResolvedValue({ data: { id: 999, owner: { login: 'navikt' }, name: 'lookup-state' } })
     })
 
     it('records a 404 and avoids the request once automatic lookups are suppressed', async () => {
@@ -126,6 +131,35 @@ describe('getWorkflowTriggerConfig', () => {
         response: { status: 404, url: 'https://api.github.com/app/installations/42/access_tokens' },
       })
       await getWorkflowRunResolution('navikt', 'lookup-state', url, context)
+      expect(mockPoolQuery).toHaveBeenCalledOnce()
+    })
+
+    it('fetches from the repository resolved by ID rather than using a reused name', async () => {
+      mockRequest.mockResolvedValue({ data: { id: 999, owner: { login: 'navikt' }, name: 'renamed-repo' } })
+      mockGetWorkflowRun.mockResolvedValueOnce({ status: 200, data: workflowRunData, headers: {} })
+
+      await expect(getWorkflowRunResolution('navikt', 'lookup-state', url, context)).resolves.toMatchObject({
+        branchName: 'main',
+      })
+      expect(mockRequest).toHaveBeenCalledWith('GET /repositories/{repository_id}', { repository_id: 999 })
+      expect(mockGetWorkflowRun).toHaveBeenCalledExactlyOnceWith({
+        owner: 'navikt',
+        repo: 'renamed-repo',
+        run_id: 555,
+      })
+    })
+
+    it('does not record a workflow 404 if the repository was renamed during the lookup', async () => {
+      mockRequest
+        .mockResolvedValueOnce({ data: { id: 999, owner: { login: 'navikt' }, name: 'lookup-state' } })
+        .mockResolvedValueOnce({ data: { id: 999, owner: { login: 'navikt' }, name: 'renamed-repo' } })
+      mockGetWorkflowRun.mockRejectedValueOnce({
+        status: 404,
+        response: { status: 404, url: 'https://api.github.com/repos/navikt/lookup-state/actions/runs/555' },
+      })
+
+      await getWorkflowRunResolution('navikt', 'lookup-state', url, context)
+
       expect(mockPoolQuery).toHaveBeenCalledOnce()
     })
 

@@ -237,13 +237,14 @@ export interface WorkflowRunLookupContext {
   forceRefresh?: boolean
 }
 
-function isWorkflowRunNotFound(error: unknown, runId: number): boolean {
+function isWorkflowRunNotFound(error: unknown, identity: GitHubRepositoryIdentity, runId: number): boolean {
   const response = (error as { response?: { status?: unknown; url?: unknown } } | null)?.response
   if (response?.status !== 404 || typeof response.url !== 'string') return false
-  const path = /^https:\/\/api\.github\.com\/(?:repos\/[^/?#]+\/[^/?#]+|repositories\/\d+)\/actions\/runs\/(\d+)$/.exec(
-    response.url,
+  const url = response.url.toLowerCase()
+  return (
+    url === `https://api.github.com/repos/${identity.owner}/${identity.name}/actions/runs/${runId}`.toLowerCase() ||
+    url === `https://api.github.com/repositories/${identity.id}/actions/runs/${runId}`
   )
-  return path?.[1] === String(runId)
 }
 
 async function fetchWorkflowRun(owner: string, repo: string, runId: number, context?: WorkflowRunLookupContext) {
@@ -261,8 +262,21 @@ async function fetchWorkflowRun(owner: string, repo: string, runId: number, cont
     }
   }
 
+  const numericGithubRepoId = Number(githubRepoId)
+  const identity =
+    key && Number.isSafeInteger(numericGithubRepoId) && numericGithubRepoId > 0
+      ? await getRepositoryIdentityById(numericGithubRepoId)
+      : null
+  if (key && (!identity || String(identity.id) !== String(key.githubRepoId))) {
+    throw new Error(`Cannot resolve GitHub repository identity for workflow run ${runId}`)
+  }
+
   try {
-    const response = await client.actions.getWorkflowRun({ owner, repo, run_id: runId })
+    const response = await client.actions.getWorkflowRun({
+      owner: identity?.owner ?? owner,
+      repo: identity?.name ?? repo,
+      run_id: runId,
+    })
     if (
       key &&
       deploymentCreatedAt &&
@@ -278,9 +292,19 @@ async function fetchWorkflowRun(owner: string, repo: string, runId: number, cont
     }
     return response
   } catch (error) {
-    if (key && deploymentCreatedAt && isWorkflowRunNotFound(error, runId)) {
+    if (key && identity && deploymentCreatedAt && isWorkflowRunNotFound(error, identity, runId)) {
+      const failedAt = new Date()
+      const currentIdentity = await getRepositoryIdentityById(numericGithubRepoId)
+      if (
+        !currentIdentity ||
+        currentIdentity.id !== identity.id ||
+        currentIdentity.owner.toLowerCase() !== identity.owner.toLowerCase() ||
+        currentIdentity.name.toLowerCase() !== identity.name.toLowerCase()
+      ) {
+        throw error
+      }
       try {
-        if (await recordWorkflowRunNotFound(key, deploymentCreatedAt, new Date())) {
+        if (await recordWorkflowRunNotFound(key, deploymentCreatedAt, failedAt)) {
           logger.info('Stopped automatic lookup of unavailable workflow run', {
             github_repo_id: githubRepoId,
             github_workflow_run_id: runId,
@@ -316,7 +340,14 @@ async function resolveWorkflowRun(
       })
       return null
     }
-    await archiveWorkflowRunRawSnapshot(owner, repo, run.runId, response.data, response.headers)
+    await archiveWorkflowRunRawSnapshot(
+      response.data.repository?.owner?.login ?? owner,
+      response.data.repository?.name ?? repo,
+      run.runId,
+      response.data,
+      response.headers,
+      context?.githubRepoId,
+    )
     return response.data
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -568,9 +599,10 @@ async function archiveWorkflowRunRawSnapshot(
   runId: number,
   data: WorkflowRunData,
   headers: Record<string, unknown>,
+  expectedGithubRepoId?: number | string | null,
 ): Promise<void> {
   try {
-    const githubRepoId = await getRepositoryId(owner, repo)
+    const githubRepoId = expectedGithubRepoId ?? (await getRepositoryId(owner, repo))
     if (githubRepoId === null) return
     const apiVersion = captureApiVersionMetadata(headers, null)
     await saveWorkflowRunRawSnapshot(owner, repo, githubRepoId, runId, data, apiVersion)
