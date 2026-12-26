@@ -15,12 +15,13 @@ import {
   wakeChangedSiblingWaiters,
 } from '~/db/sibling-verification.server'
 import { isAppBlockedByRunningJob, VERIFICATION_DIFF_CONFLICT_GROUP } from '~/db/sync-jobs.server'
+import { ndaDeploymentUrl } from '~/lib/audit-report-texts'
 import { isDependabotUser } from '~/lib/dependabot'
 import { isApprovedStatus, REVERIFIABLE_STATUSES, REVERIFIABLE_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { VALID_COMMIT_SHA_SQL } from '~/lib/git-constants'
 import { getGitHubRateLimitRemaining } from '~/lib/github'
 import { getRepositoryIdentityById, parseWorkflowRunUrl, type WorkflowTriggerConfig } from '~/lib/github/git.server'
-import { getCurrentJobId, logger } from '~/lib/logger.server'
+import { getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 import { refreshCommitChecksOnly, runVerification } from '~/lib/verification'
 import { runSiblingVerification, siblingDeferUntil } from '~/lib/verification/sibling-retry.server'
 import { syncDeploymentCoauthors } from './commit-coauthor-sync.server'
@@ -257,15 +258,39 @@ export async function verifyDeploymentsFourEyes(
         continue
       }
 
-      const success = await verifySingleDeployment(
-        deployment.id,
-        deployment.commit_sha,
-        `${deployment.detected_github_owner}/${deployment.detected_github_repo_name}`,
-        deployment.environment_name,
-        deployment.trigger_url,
-        deployment.default_branch,
-        deployment.monitored_app_id,
-        deployment.commit_coauthor_usernames != null,
+      const { commit_sha: commitSha, default_branch: defaultBranch } = deployment
+      const success = await runWithDeploymentLogContext(
+        {
+          deployment_id: deployment.id,
+          deployment_url: ndaDeploymentUrl(
+            encodeURIComponent(deployment.team_slug),
+            encodeURIComponent(deployment.environment_name),
+            encodeURIComponent(deployment.app_name),
+            deployment.id,
+          ),
+          deployment_source: deployment.deployment_source,
+          deployment_source_id: deployment.deployment_source_id ?? deployment.nais_deployment_id,
+          app_id: deployment.monitored_app_id,
+          app_name: deployment.app_name,
+          team_slug: deployment.team_slug,
+          environment_name: deployment.environment_name,
+          repository_id: deployment.repository_id ?? null,
+          repository_code_delivery_id: deployment.repository_code_delivery_id ?? null,
+          commit_sha: commitSha,
+          pr_number: deployment.github_pr_number,
+          four_eyes_status: deployment.four_eyes_status,
+        },
+        () =>
+          verifySingleDeployment(
+            deployment.id,
+            commitSha,
+            `${deployment.detected_github_owner}/${deployment.detected_github_repo_name}`,
+            deployment.environment_name,
+            deployment.trigger_url,
+            defaultBranch,
+            deployment.monitored_app_id,
+            deployment.commit_coauthor_usernames != null,
+          ),
       )
 
       if (success) {

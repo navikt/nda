@@ -46,6 +46,7 @@ vi.mock('~/lib/github/git.server', () => ({
 vi.mock('~/lib/logger.server', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   getCurrentJobId: vi.fn(() => undefined),
+  runWithDeploymentLogContext: vi.fn((_context, run: () => Promise<unknown>) => run()),
 }))
 
 vi.mock('~/lib/sync/goal-keyword-sync.server', () => ({
@@ -68,7 +69,7 @@ import {
 } from '~/db/sibling-verification.server'
 import { isAppBlockedByRunningJob } from '~/db/sync-jobs.server'
 import { getGitHubRateLimitRemaining } from '~/lib/github'
-import { getCurrentJobId, logger } from '~/lib/logger.server'
+import { getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 import { syncDeploymentCoauthors } from '~/lib/sync/commit-coauthor-sync.server'
 import { reverifyPendingChecks, verifyDeploymentsFourEyes } from '~/lib/sync/github-verify.server'
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from '~/lib/sync/goal-keyword-sync.server'
@@ -94,6 +95,8 @@ function makeDeployment(overrides: Record<string, unknown> = {}) {
     detected_github_owner: 'navikt',
     detected_github_repo_name: 'my-app',
     environment_name: 'prod',
+    app_name: 'glad-fjord',
+    team_slug: 'team-fjord',
     trigger_url: null,
     default_branch: 'main',
     monitored_app_id: 10,
@@ -243,6 +246,36 @@ describe('verifyDeploymentsFourEyes', () => {
 
     expect(mockRunVerification).toHaveBeenCalledTimes(2)
     expect(result.verified).toBe(2)
+  })
+
+  it('scopes verification logs to each deployment and its own code delivery', async () => {
+    mockGetAll.mockResolvedValue([
+      makeDeployment({ id: 1, repository_id: 9, repository_code_delivery_id: 21 }),
+      makeDeployment({ id: 2, repository_id: 9 }),
+    ])
+    mockRateLimitRemaining.mockReturnValue(null)
+    mockIsAppBlockedByRunningJob.mockResolvedValue(false)
+    mockRunVerification.mockResolvedValue({ status: 'approved' })
+
+    const run = verifyDeploymentsFourEyes()
+    await vi.runAllTimersAsync()
+    expect(await run).toMatchObject({ verified: 2 })
+
+    expect(runWithDeploymentLogContext).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        deployment_id: 1,
+        deployment_url: 'https://nda.ansatt.nav.no/team/team-fjord/env/prod/app/glad-fjord/deployments/1',
+        repository_id: 9,
+        repository_code_delivery_id: 21,
+      }),
+      expect.any(Function),
+    )
+    expect(runWithDeploymentLogContext).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ deployment_id: 2, repository_code_delivery_id: null }),
+      expect.any(Function),
+    )
   })
 
   it('tracks coauthors only for new deployments and processes lookups in ordinary sync', async () => {
