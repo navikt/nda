@@ -51,7 +51,7 @@ export function DeployNotificationSettings({ app, failures }: DeployNotification
               label="Slack-kanal for deployment-varsler"
               name="slack_deploy_channel_id"
               defaultValue={app.slack_deploy_channel_id || ''}
-              description={SLACK_CHANNEL_INVITE_HINT}
+              description={`Kopier kanal-ID-en fra Slack. ${SLACK_CHANNEL_INVITE_HINT}`}
               size="small"
               style={{ maxWidth: '300px' }}
             />

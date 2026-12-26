@@ -6,5 +6,6 @@ export const SLACK_CONFIG_SETTING_KEYS = [
 
 export type SlackConfigSettingKey = (typeof SLACK_CONFIG_SETTING_KEYS)[number]
 
-export const SLACK_CHANNEL_INVITE_HINT =
-  'Kanal-ID (f.eks. C01234567) eller kanalnavn (f.eks. #min-kanal). NDA-appen i Slack må inviteres som medlem i kanalen for å kunne sende meldinger dit (/invite @nda).'
+export const SLACK_CHANNEL_INVITE_HINT = 'Inviter NDA i kanalen hvis den ikke har tilgang (/invite @nda).'
+
+export const SLACK_CHANNEL_NAME_OR_ID_HINT = `Kanal-ID (f.eks. C01234567) eller kanalnavn (f.eks. #min-kanal). ${SLACK_CHANNEL_INVITE_HINT}`

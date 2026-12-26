@@ -443,7 +443,11 @@ Under **OAuth & Permissions** → **Bot Token Scopes**, legg til:
 |-------|-----------|
 | `chat:write` | Sende deployment-varsler til kanaler |
 | `chat:write.public` | Sende til kanaler uten å være invitert |
+| `channels:read` | Sjekke kanaltilgang og medlemskap for offentlige deploykanaler |
+| `groups:read` | Sjekke private deploykanaler som boten har tilgang til |
 | `users:read.email` | Slå opp Slack-medlems-ID basert på e-post |
+
+Installer Slack-appen på nytt i workspacet ved endring av scopes. Kanalsjekken bruker kanal-ID, ikke kanalnavn.
 
 #### 4. Aktiver Events
 
