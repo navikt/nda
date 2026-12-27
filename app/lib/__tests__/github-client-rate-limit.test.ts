@@ -127,6 +127,37 @@ describe('GitHub rate-limit error handling', () => {
         vi.unstubAllEnvs()
       }
     })
+
+    it('identifies the requested Actions job on a log download failure', async () => {
+      vi.stubEnv('GITHUB_APP_ID', undefined)
+      vi.stubEnv('GITHUB_TOKEN', 'test-token')
+      try {
+        const onRequest = vi.mocked(getGitHubClient().hook.wrap).mock.calls[0][1]
+        vi.mocked(logOutgoingHttp).mockClear()
+        const error = Object.assign(new Error('Not found'), { status: 404 })
+
+        await expect(
+          onRequest(vi.fn().mockRejectedValue(error), {
+            method: 'GET',
+            url: '/repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
+            owner: 'navikt',
+            repo: 'glad-fjord',
+            job_id: 45000000000,
+          }),
+        ).rejects.toBe(error)
+
+        expect(logOutgoingHttp).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            path: '/repos/navikt/glad-fjord/actions/jobs/45000000000/logs',
+            github_actions_job_id: 45000000000,
+            status_code: 404,
+          }),
+          'error',
+        )
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
   })
 
   it('preserves the REST reserve across GraphQL responses and primary limits', () => {

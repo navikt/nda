@@ -1,20 +1,37 @@
+import { STATUS_CODES } from 'node:http'
 import { pool } from '~/db/connection.server'
+import { ndaDeploymentUrl } from '~/lib/audit-report-texts'
 import { isGcsConfigured, logExists, uploadLog } from '~/lib/gcs.server'
 import { getGitHubClient } from '~/lib/github'
 import { getRepositoryIdentityById } from '~/lib/github/git.server'
-import { logger } from '~/lib/logger.server'
+import { type DeploymentLogContext, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 
 type ChecksColumn = 'github_pr_data' | 'commit_checks_data'
 
 interface CheckToCache {
-  deployment_id: number
   owner: string
   repo: string
   archive_owner: string
   archive_repo: string
   check_id: number
-  check_name: string
   column: ChecksColumn
+  logContext: DeploymentLogContext & {
+    archive_github_repo: string
+    github_check_run_id: number
+    github_check_name: string
+    github_check_provider: string | null
+    github_check_completed_at: string | null
+    github_check_snapshot_column: ChecksColumn
+  }
+}
+
+interface CheckSnapshot {
+  id?: number
+  name: string
+  status: string
+  log_cached?: boolean
+  app?: { slug?: string | null; name?: string | null } | null
+  completed_at?: string | null
 }
 
 interface CacheCheckLogsResult {
@@ -44,6 +61,30 @@ const EMPTY_DIAGNOSTICS: CacheCheckLogsResult['diagnostics'] = {
   skippedNoId: 0,
   skippedAlreadyCached: 0,
   skippedNotCompleted: 0,
+}
+
+const CACHE_ERROR_DESCRIPTIONS = new Map([
+  ['EACCES', 'Permission denied'],
+  ['ECONNREFUSED', 'Connection refused'],
+  ['ECONNRESET', 'Connection reset'],
+  ['ENOTFOUND', 'Host name could not be resolved'],
+  ['EPIPE', 'Connection closed while writing'],
+  ['ETIMEDOUT', 'Connection timed out'],
+  ['ERR_STREAM_PREMATURE_CLOSE', 'Stream closed before the transfer completed'],
+])
+
+function getCacheErrorDetails(error: unknown, status: unknown) {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined
+  const statusCode = typeof status === 'number' ? status : undefined
+  const httpCode = statusCode ?? (typeof code === 'number' ? code : undefined)
+  const httpDescription =
+    httpCode !== undefined && httpCode >= 400 && httpCode < 600 ? STATUS_CODES[httpCode] : undefined
+  const codeDescription = typeof code === 'string' ? CACHE_ERROR_DESCRIPTIONS.get(code) : undefined
+  return {
+    status_code: statusCode,
+    error_code: codeDescription ? code : httpDescription ? httpCode : undefined,
+    error: codeDescription ?? httpDescription ?? 'No recognized error code for check log caching',
+  }
 }
 
 async function getUncachedChecks(monitoredAppId: number): Promise<{
@@ -85,30 +126,26 @@ async function getUncachedChecks(monitoredAppId: number): Promise<{
 
   const result = await pool.query<{
     id: number
-    github_pr_data: {
-      checks: Array<{
-        id?: number
-        name: string
-        status: string
-        conclusion: string | null
-        log_cached?: boolean
-      }>
-    } | null
-    commit_checks_data: {
-      checks: Array<{
-        id?: number
-        name: string
-        status: string
-        conclusion: string | null
-        log_cached?: boolean
-      }>
-    } | null
+    github_pr_data: { checks: CheckSnapshot[] } | null
+    commit_checks_data: { checks: CheckSnapshot[] } | null
     repository_full_name: string | null
     deployment_source: 'nais_deployment' | 'nais_apply'
+    deployment_source_id: string | null
     github_repo_id: string | null
+    repository_id: number | null
+    repository_code_delivery_id: number | null
+    commit_sha: string | null
+    github_pr_number: number | null
+    four_eyes_status: string
+    team_slug: string
+    environment_name: string
+    app_name: string
   }>(
     `
     SELECT d.id, d.github_pr_data, d.commit_checks_data, d.deployment_source, r.github_repo_id,
+           COALESCE(d.deployment_source_id, d.nais_deployment_id) AS deployment_source_id,
+           d.repository_id, d.repository_code_delivery_id, d.commit_sha, d.github_pr_number, d.four_eyes_status,
+           ma.team_slug, ma.environment_name, ma.app_name,
            CASE WHEN d.deployment_source = 'nais_apply'
              THEN d.detected_github_owner || '/' || d.detected_github_repo_name
              ELSE ar.github_owner || '/' || ar.github_repo_name
@@ -166,6 +203,28 @@ async function getUncachedChecks(monitoredAppId: number): Promise<{
     const [owner, repo] = repositoryFullName.split('/')
     if (!owner || !repo) continue
 
+    const deploymentContext: DeploymentLogContext = {
+      deployment_id: row.id,
+      deployment_url: ndaDeploymentUrl(
+        encodeURIComponent(row.team_slug),
+        encodeURIComponent(row.environment_name),
+        encodeURIComponent(row.app_name),
+        row.id,
+      ),
+      deployment_source: row.deployment_source,
+      deployment_source_id: row.deployment_source_id,
+      app_id: monitoredAppId,
+      app_name: row.app_name,
+      team_slug: row.team_slug,
+      environment_name: row.environment_name,
+      repository_id: row.repository_id,
+      github_repo: repositoryFullName,
+      repository_code_delivery_id: row.repository_code_delivery_id,
+      commit_sha: row.commit_sha,
+      pr_number: row.github_pr_number,
+      four_eyes_status: row.four_eyes_status,
+    }
+
     const sources: Array<{ column: ChecksColumn; checkList: typeof row.github_pr_data }> = [
       { column: 'github_pr_data', checkList: row.github_pr_data },
       { column: 'commit_checks_data', checkList: row.commit_checks_data },
@@ -190,14 +249,21 @@ async function getUncachedChecks(monitoredAppId: number): Promise<{
         }
 
         checks.push({
-          deployment_id: row.id,
           owner,
           repo,
           archive_owner: archiveOwner,
           archive_repo: archiveRepo,
           check_id: check.id,
-          check_name: check.name,
           column,
+          logContext: {
+            ...deploymentContext,
+            archive_github_repo: `${archiveOwner}/${archiveRepo}`,
+            github_check_run_id: check.id,
+            github_check_name: check.name,
+            github_check_provider: check.app?.slug ?? check.app?.name ?? null,
+            github_check_completed_at: check.completed_at ?? null,
+            github_check_snapshot_column: column,
+          },
         })
       }
     }
@@ -220,35 +286,35 @@ export async function cacheCheckLogs(monitoredAppId: number): Promise<CacheCheck
   const client = getGitHubClient()
 
   for (const check of checks) {
-    try {
-      if (await logExists(check.archive_owner, check.archive_repo, check.check_id)) {
-        await markLogCached(check.deployment_id, check.check_id, check.column)
-        cached++
-        continue
-      }
+    const saved = await runWithDeploymentLogContext(check.logContext, async () => {
+      const { deployment_id: deploymentId } = check.logContext
+      try {
+        if (!(await logExists(check.archive_owner, check.archive_repo, check.check_id))) {
+          const response = await client.actions.downloadJobLogsForWorkflowRun({
+            owner: check.owner,
+            repo: check.repo,
+            job_id: check.check_id,
+          })
 
-      const response = await client.actions.downloadJobLogsForWorkflowRun({
-        owner: check.owner,
-        repo: check.repo,
-        job_id: check.check_id,
-      })
+          await uploadLog(check.archive_owner, check.archive_repo, check.check_id, response.data as string)
+        }
 
-      await uploadLog(check.archive_owner, check.archive_repo, check.check_id, response.data as string)
-      await markLogCached(check.deployment_id, check.check_id, check.column)
-      cached++
-    } catch (error) {
-      const is404 = error instanceof Error && 'status' in error && (error as { status: number }).status === 404
-      if (is404) {
-        await markLogCached(check.deployment_id, check.check_id, check.column)
-        logger.info(
-          `Log not found (404) for ${check.owner}/${check.repo} check ${check.check_name} (${check.check_id}) — marked as cached`,
-        )
-      } else {
-        logger.warn(
-          `Could not cache log for ${check.owner}/${check.repo} check ${check.check_name} (${check.check_id}): ${error}`,
-        )
+        await markLogCached(deploymentId, check.check_id, check.column)
+        return true
+      } catch (error) {
+        const status = error instanceof Error && 'status' in error ? error.status : undefined
+        if (status === 404) {
+          await markLogCached(deploymentId, check.check_id, check.column)
+          logger.info('Check log not found; marked as handled without archiving', {
+            status_code: status,
+          })
+        } else {
+          logger.warn('Could not cache check log', getCacheErrorDetails(error, status))
+        }
+        return false
       }
-    }
+    })
+    if (saved) cached++
   }
 
   return { cached, diagnostics }

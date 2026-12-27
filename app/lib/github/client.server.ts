@@ -154,10 +154,12 @@ function getGitHubRequestLogContext(path: string) {
   if (!repoMatch) return {}
 
   const githubRepo = `${repoMatch[1]}/${repoMatch[2]}`
-  const runMatch = /^\/actions\/runs\/(\d+)(?=\/|$)/.exec(path.slice(repoMatch[0].length))
-  const runId = Number(runMatch?.[1])
+  const repoPath = path.slice(repoMatch[0].length)
+  const runId = Number(/^\/actions\/runs\/(\d+)(?=\/|$)/.exec(repoPath)?.[1])
+  const jobId = Number(/^\/actions\/jobs\/(\d+)(?=\/|$)/.exec(repoPath)?.[1])
   return {
     github_repo: githubRepo,
+    ...(Number.isSafeInteger(jobId) && jobId > 0 && { github_actions_job_id: jobId }),
     ...(Number.isSafeInteger(runId) &&
       runId > 0 && {
         github_workflow_run_id: runId,
@@ -237,7 +239,11 @@ export function getGitHubClient(): Octokit {
         path = path.replace('{base}', (options.base as string).substring(0, 7))
         path = path.replace('{head}', (options.head as string).substring(0, 7))
       }
-      path = path.split('?')[0]
+      const spanPath = path.split('?')[0]
+      path = spanPath
+      if (typeof options.job_id === 'number' && Number.isSafeInteger(options.job_id) && options.job_id > 0) {
+        path = path.replace('{job_id}', String(options.job_id))
+      }
 
       const logContext = {
         area: 'github' as const,
@@ -248,7 +254,7 @@ export function getGitHubClient(): Octokit {
         ...getGitHubRequestLogContext(path),
         ...(options.page !== undefined && { page: options.page }),
       }
-      return withGitHubSpan(`${method} ${path}`, async () => {
+      return withGitHubSpan(`${method} ${spanPath}`, async () => {
         const start = Date.now()
         try {
           const response = await request(options)
