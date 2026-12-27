@@ -84,6 +84,7 @@ interface RunVerificationOptions {
   baseBranch: string
   monitoredAppId: number
   forceRefresh?: boolean
+  retryUnavailableWorkflowRun?: boolean
   triggerUrl?: string | null
   trackCoauthors?: boolean
 }
@@ -102,7 +103,7 @@ export async function runVerification(
     options.environmentName,
     options.baseBranch,
     options.monitoredAppId,
-    { forceRefresh: options.forceRefresh },
+    { forceRefresh: options.forceRefresh, retryUnavailableWorkflowRun: options.retryUnavailableWorkflowRun },
     options.triggerUrl,
   )
 

@@ -7,6 +7,7 @@ import type { VerificationInput } from '../types'
 
 interface FetchOptions {
   forceRefresh?: boolean
+  retryUnavailableWorkflowRun?: boolean
   dataTypes?: ('metadata' | 'reviews' | 'commits' | 'comments' | 'checks')[]
 }
 
@@ -16,11 +17,11 @@ export async function fetchWorkflowTriggerConfig(
   repo: string,
   triggerUrl: string | null | undefined,
   options?: FetchOptions,
-  resolvedWorkflowRun?: WorkflowRunResolution,
+  resolvedWorkflowRun?: WorkflowRunResolution | (() => Promise<WorkflowRunResolution>),
 ): Promise<VerificationInput['workflowTrigger']> {
   if (!triggerUrl) return undefined
 
-  if (!options?.forceRefresh) {
+  if (!options?.forceRefresh && !options?.retryUnavailableWorkflowRun) {
     const cached = await getCachedWorkflowTriggerConfig(deploymentId)
     if (cached) return cached
   }
@@ -28,7 +29,8 @@ export async function fetchWorkflowTriggerConfig(
   const workflowTrigger =
     resolvedWorkflowRun === undefined
       ? await getWorkflowTriggerConfig(owner, repo, triggerUrl)
-      : resolvedWorkflowRun.workflowTriggerConfig
+      : (typeof resolvedWorkflowRun === 'function' ? await resolvedWorkflowRun() : resolvedWorkflowRun)
+          .workflowTriggerConfig
   return workflowTrigger ?? undefined
 }
 

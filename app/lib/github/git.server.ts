@@ -227,6 +227,7 @@ async function resolveWorkflowRun(
   owner: string,
   repo: string,
   triggerUrl: string | null | undefined,
+  onNotFound?: () => void,
 ): Promise<WorkflowRunData | null> {
   const match = triggerUrl?.match(/\/actions\/runs\/(\d+)/)
   if (!match) return null
@@ -238,9 +239,15 @@ async function resolveWorkflowRun(
     return response.data
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    const status = (error as { status?: unknown }).status
-    if (typeof status === 'number' && status === 404) {
-      logger.info(`ℹ️ Workflow run ${runId} not found for ${owner}/${repo} (likely expired or deleted upstream)`)
+    const { status, response } = (error ?? {}) as { status?: unknown; response?: { status?: unknown; url?: unknown } }
+    if (
+      status === 404 &&
+      response?.status === 404 &&
+      typeof response.url === 'string' &&
+      response.url.toLowerCase() === `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}`.toLowerCase()
+    ) {
+      onNotFound?.()
+      logger.info(`ℹ️ Workflow run ${runId} not found for ${owner}/${repo}`)
       return null
     }
     const stack = error instanceof Error ? error.stack : undefined
@@ -260,6 +267,21 @@ export interface WorkflowRunResolution {
   branchName: string | null
 }
 
+export async function getWorkflowRunLookup(
+  owner: string,
+  repo: string,
+  triggerUrl: string,
+): Promise<{ resolution: WorkflowRunResolution; status: 'found' | 'not_found' | 'unknown' }> {
+  let notFound = false
+  const run = await resolveWorkflowRun(owner, repo, triggerUrl, () => {
+    notFound = true
+  })
+  return {
+    resolution: workflowRunResolutionFromRawData(run),
+    status: run ? 'found' : notFound ? 'not_found' : 'unknown',
+  }
+}
+
 export interface ParsedWorkflowRunUrl {
   owner: string
   repo: string
@@ -268,16 +290,16 @@ export interface ParsedWorkflowRunUrl {
 
 export function parseWorkflowRunUrl(
   triggerUrl: string | null | undefined,
-  expectedOwner: string,
-  expectedRepo: string,
+  ...expectedRepository: [] | [owner: string, repo: string]
 ): ParsedWorkflowRunUrl | null {
   const match = triggerUrl?.match(
     /^https:\/\/github[.]com\/([^/?#]+)\/([^/?#]+)\/actions\/runs\/([0-9]+)(?:[/?#].*)?$/i,
   )
   if (
     !match ||
-    match[1].toLowerCase() !== expectedOwner.toLowerCase() ||
-    match[2].toLowerCase() !== expectedRepo.toLowerCase()
+    (expectedRepository.length === 2 &&
+      (match[1].toLowerCase() !== expectedRepository[0].toLowerCase() ||
+        match[2].toLowerCase() !== expectedRepository[1].toLowerCase()))
   ) {
     return null
   }

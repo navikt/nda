@@ -4,11 +4,18 @@ import {
   getEffectiveSettingsForApp,
   getEffectiveSettingsForRepository,
   getRepositoryIdByGithubRepoId,
+  isCurrentOrHistoricalNameForRepositoryId,
 } from '~/db/repositories.server'
 import { repositoryDeploymentSql } from '~/db/repository-deployment-sql'
 import { APPROVED_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { getBranchFromWorkflowRun, getSingleCommitMessage, isCommitOnBranch } from '~/lib/github'
-import { getRepositoryIdentityById, type WorkflowRunResolution } from '~/lib/github/git.server'
+import {
+  getRepositoryIdentityById,
+  getWorkflowRunLookup,
+  parseWorkflowRunUrl,
+  type WorkflowRunResolution,
+} from '~/lib/github/git.server'
+import { logger } from '~/lib/logger.server'
 import { buildBranchMismatch } from './branch-mismatch'
 import { fetchCommitChecks, getCachedCommitChecks } from './fetch-data/commit-checks.server'
 import { fetchCommitsBetween } from './fetch-data/commits-between.server'
@@ -44,8 +51,12 @@ export async function fetchVerificationData(
   const deploymentResult = await pool.query<{
     deployment_source: string
     repository_id: number | null
+    trigger_url: string | null
+    unavailable_workflow_url: string | null
+    workflow_may_have_expired: boolean
   }>(
-    `SELECT d.deployment_source, d.repository_id
+    `SELECT d.deployment_source, d.repository_id, d.trigger_url, d.unavailable_workflow_url,
+            d.created_at <= CURRENT_TIMESTAMP - 90 * INTERVAL '24 hours' AS workflow_may_have_expired
      FROM deployments d
      WHERE d.id = $1`,
     [deploymentId],
@@ -213,11 +224,56 @@ export async function fetchVerificationData(
     }
   }
 
+  let workflowRun: WorkflowRunResolution | undefined = resolvedWorkflowRun
+  let lookupWorkflowRun: (() => Promise<WorkflowRunResolution>) | undefined
+  const parsed =
+    workflowRun === undefined && deployment.workflow_may_have_expired && triggerUrl === deployment.trigger_url
+      ? parseWorkflowRunUrl(triggerUrl)
+      : null
+  let workflowLookupSuppressed = false
+  if (
+    triggerUrl &&
+    parsed &&
+    ((parsed.owner.toLowerCase() === owner.toLowerCase() && parsed.repo.toLowerCase() === repo.toLowerCase()) ||
+      (canonicalRepositoryId !== null &&
+        (await isCurrentOrHistoricalNameForRepositoryId(canonicalRepositoryId, parsed.owner, parsed.repo))))
+  ) {
+    workflowLookupSuppressed =
+      !options?.retryUnavailableWorkflowRun && deployment.unavailable_workflow_url === triggerUrl
+    if (workflowLookupSuppressed) {
+      workflowRun = { branchName: null, workflowTriggerConfig: null }
+    } else {
+      let lookup: Promise<WorkflowRunResolution> | undefined
+      lookupWorkflowRun = () =>
+        (lookup ??= (async () => {
+          const { resolution, status } = await getWorkflowRunLookup(owner, repo, triggerUrl)
+          if (
+            status !== 'unknown' ||
+            (deployment.unavailable_workflow_url && deployment.unavailable_workflow_url !== triggerUrl)
+          ) {
+            const unavailableUrl = status === 'not_found' ? triggerUrl : null
+            try {
+              await pool.query(
+                `UPDATE deployments SET unavailable_workflow_url = $3
+                 WHERE id = $1 AND trigger_url = $2 AND unavailable_workflow_url IS DISTINCT FROM $3`,
+                [deploymentId, triggerUrl, unavailableUrl],
+              )
+            } catch (error) {
+              logger.warn('Could not save deployment workflow availability', { deployment_id: deploymentId, error })
+            }
+          }
+          return resolution
+        })())
+    }
+  }
+
   const detectedBranchName: string | undefined =
     deployedPr?.metadata.headBranch ??
-    (resolvedWorkflowRun === undefined
-      ? await getBranchFromWorkflowRun(owner, repo, triggerUrl)
-      : resolvedWorkflowRun.branchName) ??
+    (workflowRun
+      ? workflowRun.branchName
+      : lookupWorkflowRun
+        ? (await lookupWorkflowRun()).branchName
+        : await getBranchFromWorkflowRun(owner, repo, triggerUrl)) ??
     undefined
 
   const workflowTrigger = await fetchWorkflowTriggerConfig(
@@ -225,8 +281,8 @@ export async function fetchVerificationData(
     owner,
     repo,
     triggerUrl,
-    options,
-    resolvedWorkflowRun,
+    workflowLookupSuppressed ? undefined : options,
+    workflowRun ?? lookupWorkflowRun,
   )
 
   const rawFirstCommitMessage = await resolveRawCommitMessage({
