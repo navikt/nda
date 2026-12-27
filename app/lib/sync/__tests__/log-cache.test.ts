@@ -1,22 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { query, getRepositoryIdentityById, download, logExists, uploadLog, downloadLog } = vi.hoisted(() => ({
-  query: vi.fn(),
-  getRepositoryIdentityById: vi.fn(),
-  download: vi.fn(),
-  logExists: vi.fn(),
-  uploadLog: vi.fn(),
-  downloadLog: vi.fn(),
-}))
+const { query, getRepositoryIdentityById, download, logExists, uploadLog, downloadLog, logSyncJobMessage } = vi.hoisted(
+  () => ({
+    query: vi.fn(),
+    getRepositoryIdentityById: vi.fn(),
+    download: vi.fn(),
+    logExists: vi.fn(),
+    uploadLog: vi.fn(),
+    downloadLog: vi.fn(),
+    logSyncJobMessage: vi.fn(),
+  }),
+)
 
 vi.mock('~/db/connection.server', () => ({ pool: { query } }))
+vi.mock('~/db/sync-jobs.server', () => ({ logSyncJobMessage }))
 vi.mock('~/lib/github', () => ({
   getGitHubClient: () => ({ actions: { downloadJobLogsForWorkflowRun: download } }),
 }))
 vi.mock('~/lib/github/git.server', () => ({ getRepositoryIdentityById }))
 vi.mock('~/lib/gcs.server', () => ({ isGcsConfigured: () => true, logExists, uploadLog, downloadLog }))
-vi.mock('~/lib/logger.server', () => ({ logger: { info: vi.fn(), warn: vi.fn() } }))
 
+import { logOutgoingHttp, runWithJobContext } from '~/lib/logger.server'
 import { loader } from '~/routes/api/checks.logs'
 import { cacheCheckLogs } from '../log-cache.server'
 
@@ -25,6 +29,11 @@ function deployment(overrides: Record<string, unknown> = {}) {
     id: 10,
     deployment_source: 'nais_apply',
     github_repo_id: '123',
+    repository_id: 9,
+    repository_code_delivery_id: 91,
+    team_slug: 'pensjon',
+    environment_name: 'prod-gcp',
+    app_name: 'app',
     repository_full_name: 'navikt/reused-name',
     github_pr_data: { checks: [{ id: 50, name: 'build', status: 'completed' }] },
     commit_checks_data: null,
@@ -39,7 +48,96 @@ describe('Apply check log repository identity', () => {
     getRepositoryIdentityById.mockResolvedValue({ id: 123, owner: 'navikt', name: 'renamed-repository' })
     logExists.mockResolvedValue(false)
     download.mockResolvedValue({ data: 'build output' })
+    logSyncJobMessage.mockResolvedValue(undefined)
   })
+
+  it('correlates the GitHub 404 and cache outcome with the deployment and check from the snapshot', async () => {
+    const completedAt = '2026-12-27T12:30:00Z'
+    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+      rows: [
+        deployment({
+          github_pr_data: null,
+          commit_checks_data: {
+            checks: [
+              {
+                id: 50,
+                name: 'build',
+                status: 'completed',
+                app: { slug: 'github-actions' },
+                completed_at: completedAt,
+              },
+            ],
+          },
+        }),
+      ],
+    })
+    download.mockImplementationOnce(async () => {
+      logOutgoingHttp(
+        {
+          area: 'github',
+          method: 'GET',
+          host: 'api.github.com',
+          path: '/repos/navikt/renamed-repository/actions/jobs/50/logs',
+          status_code: 404,
+        },
+        'error',
+      )
+      throw Object.assign(new Error('Not found'), { status: 404 })
+    })
+
+    const result = await runWithJobContext(42, 'cache_check_logs', 7, false, () => cacheCheckLogs(7))
+
+    const context = expect.objectContaining({
+      deployment_id: 10,
+      deployment_url: 'https://nda.ansatt.nav.no/team/pensjon/env/prod-gcp/app/app/deployments/10',
+      repository_code_delivery_id: 91,
+      github_repo: 'navikt/renamed-repository',
+      archive_github_repo: 'navikt/reused-name',
+      github_check_run_id: 50,
+      github_check_provider: 'github-actions',
+      github_check_completed_at: completedAt,
+      github_check_snapshot_column: 'commit_checks_data',
+      status_code: 404,
+    })
+    expect(logSyncJobMessage).toHaveBeenCalledWith(42, 'error', 'Outgoing HTTP request', context)
+    expect(logSyncJobMessage).toHaveBeenCalledWith(
+      42,
+      'info',
+      'Check log not found; marked as handled without archiving',
+      context,
+    )
+    expect(result.cached).toBe(0)
+    expect(uploadLog).not.toHaveBeenCalled()
+    expect(query).toHaveBeenLastCalledWith(expect.stringContaining('SET commit_checks_data = jsonb_set'), [10, 50])
+  })
+
+  it.each([
+    [403, 403, 'Forbidden'],
+    ['ECONNRESET', 'ECONNRESET', 'Connection reset'],
+    ['unrecognized-secret', undefined, 'No recognized error code for check log caching'],
+  ])(
+    'logs safe diagnostics for upload failure code %s without marking the check cached',
+    async (code, loggedCode, error) => {
+      query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [deployment()] })
+      uploadLog.mockRejectedValueOnce(
+        Object.assign(new Error('https://storage.example/upload?signature=secret Authorization: Bearer secret'), {
+          code,
+        }),
+      )
+
+      const result = await runWithJobContext(42, 'cache_check_logs', 7, false, () => cacheCheckLogs(7))
+
+      expect(logSyncJobMessage).toHaveBeenCalledWith(
+        42,
+        'warn',
+        'Could not cache check log',
+        expect.objectContaining({ deployment_id: 10, github_check_run_id: 50, error_code: loggedCode, error }),
+      )
+      expect(JSON.stringify(logSyncJobMessage.mock.calls)).not.toContain('secret')
+      expect(result.cached).toBe(0)
+      expect(query).toHaveBeenCalledTimes(2)
+    },
+  )
 
   it('downloads Apply logs from the current name of the associated repository only', async () => {
     query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [deployment()] })
