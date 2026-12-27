@@ -128,6 +128,7 @@ export async function action({
         baseBranch: deployment.default_branch,
         monitoredAppId: deployment.monitored_app_id,
         forceRefresh: true,
+        retryUnavailableWorkflowRun: true,
         triggerUrl: deployment.trigger_url,
       })
       if (result.status !== 'error') {
