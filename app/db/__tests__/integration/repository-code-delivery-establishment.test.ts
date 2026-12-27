@@ -539,23 +539,6 @@ describe('getEstablishmentContext', () => {
   })
 })
 
-describe('code delivery tracking start', () => {
-  it('records when tracking was enabled', async () => {
-    const repositoryId = await createRepository({ tracking: false })
-    const before = await pool.query('SELECT code_delivery_tracking_since FROM repositories WHERE id = $1', [
-      repositoryId,
-    ])
-    expect(before.rows[0].code_delivery_tracking_since).toBeNull()
-
-    await pool.query('UPDATE repositories SET code_delivery_tracking = true WHERE id = $1', [repositoryId])
-
-    const after = await pool.query('SELECT code_delivery_tracking_since FROM repositories WHERE id = $1', [
-      repositoryId,
-    ])
-    expect(after.rows[0].code_delivery_tracking_since).not.toBeNull()
-  })
-})
-
 describe('deployment repository comparison', () => {
   it('filters repository coverage before pagination without reusing application status or linking candidates', async () => {
     const repositoryId = await createRepository()

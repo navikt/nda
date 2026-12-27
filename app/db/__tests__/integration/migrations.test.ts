@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -14,6 +14,48 @@ afterAll(async () => {
 })
 
 describe('Database migrations', () => {
+  it('starts tracking existing repositories that were never enabled and preserves deliberate pauses', async () => {
+    const migration = readFileSync(
+      join(process.cwd(), 'app/db/migrations/1793808006000_enable-repository-code-delivery-tracking-by-default.sql'),
+      'utf8',
+    )
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(`
+        CREATE TEMP TABLE repositories (LIKE public.repositories INCLUDING DEFAULTS);
+        ALTER TABLE repositories ALTER COLUMN code_delivery_tracking SET DEFAULT false;
+        CREATE TRIGGER repositories_set_code_delivery_tracking_since
+          BEFORE INSERT OR UPDATE OF code_delivery_tracking ON repositories
+          FOR EACH ROW EXECUTE FUNCTION set_code_delivery_tracking_since();
+        INSERT INTO repositories (
+          id, github_repo_id, github_owner, github_repo_name, code_delivery_tracking, code_delivery_tracking_since
+        )
+        VALUES
+          (1, 10001, 'navikt', 'not-started', DEFAULT, NULL),
+          (2, 10002, 'navikt', 'already-tracked', true, '2026-11-01T00:00:00Z'),
+          (3, 10003, 'navikt', 'paused', false, '2026-11-01T00:00:00Z');
+      `)
+
+      await client.query(migration)
+
+      const { rows } = await client.query(`
+        SELECT code_delivery_tracking AS enabled,
+               code_delivery_tracking_since = transaction_timestamp() AS started_now,
+               code_delivery_tracking_since = '2026-11-01T00:00:00Z' AS kept_original_start
+        FROM repositories ORDER BY id
+      `)
+      expect(rows).toEqual([
+        { enabled: true, started_now: true, kept_original_start: false },
+        { enabled: true, started_now: false, kept_original_start: true },
+        { enabled: false, started_now: false, kept_original_start: true },
+      ])
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
   it('should have applied all migration files', async () => {
     const migrationsDir = join(process.cwd(), 'app/db/migrations')
     const migrationFiles = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql'))

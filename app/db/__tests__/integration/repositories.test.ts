@@ -423,13 +423,16 @@ describe('updateRepositorySettingsByRepositoryId', () => {
         )
       ).rows[0]
 
-    expect(await readRepository()).toEqual({ code_delivery_tracking: false, code_delivery_tracking_since: null })
+    await toggle(false)
+    const paused = await readRepository()
+    expect(paused.code_delivery_tracking).toBe(false)
+    expect(paused.code_delivery_tracking_since).not.toBeNull()
 
     const enabled = await toggle(true)
     expect(enabled.ok && enabled.changedKeys).toEqual([REPOSITORY_SETTING_KEYS.CODE_DELIVERY_TRACKING])
     const afterEnable = await readRepository()
     expect(afterEnable.code_delivery_tracking).toBe(true)
-    expect(afterEnable.code_delivery_tracking_since).not.toBeNull()
+    expect(afterEnable.code_delivery_tracking_since).toEqual(paused.code_delivery_tracking_since)
 
     const { rows: deliveryRows } = await pool.query<{ id: number }>(
       `INSERT INTO repository_code_deliveries (repository_id, base_sha, head_sha, created_at)
@@ -457,6 +460,7 @@ describe('updateRepositorySettingsByRepositoryId', () => {
       [repositoryId, REPOSITORY_SETTING_KEYS.CODE_DELIVERY_TRACKING],
     )
     expect(log.rows.map((row) => row.new_value)).toEqual([
+      { code_delivery_tracking: false },
       { code_delivery_tracking: true },
       { code_delivery_tracking: false },
       { code_delivery_tracking: true },
@@ -686,13 +690,14 @@ describe('getRepositoryByOwnerRepo', () => {
     }
   })
 
-  it('has code delivery tracking disabled by default', async () => {
+  it('enables code delivery tracking for new repositories by default', async () => {
     await seedRepository(pool, { githubRepoId: '6061', githubOwner: 'navikt', githubRepoName: 'tracking-default' })
 
     const result = await getRepositoryByOwnerRepo('navikt', 'tracking-default')
     expect(result.status).toBe('found')
     if (result.status === 'found') {
-      expect(result.repository.code_delivery_tracking).toBe(false)
+      expect(result.repository.code_delivery_tracking).toBe(true)
+      expect(result.repository.code_delivery_tracking_since).not.toBeNull()
     }
   })
 

@@ -692,15 +692,17 @@ Gaten avgjøres av den delte helperen `pendingBaselineAutoVerifyEligibleSql`/`ge
 
 ## Repositorykodeleveranser (skyggeregistrering)
 
-> **Status**: Registrering uten effekt på godkjenning. Ingen fire-øyne-status, rapport, API eller varsel leser denne modellen. `verify.ts` er uendret.
+> **Status**: Registreringen endrer ikke gjeldende godkjenningsmodell, deploymentstatus eller varsler. Repositoryvurderingen kan leses separat. `verify.ts` er uendret.
 
 Som første steg mot repositorysentrisk godkjenning kobles deployments til en **kodeleveranse**: en rad i `repository_code_deliveries` med repository, base-SHA og head-SHA. Flere deployments av samme SHA, på tvers av apper og miljøer, peker til samme leveranse.
 
-### Opt-in
+### Aktivering
 
-Registreringen er av som standard. Den slås på per repository med `repositories.code_delivery_tracking`, fra repositoryets adminside (krever administratortilgang til repoet, og endringen skrives til audit-logg). Adminsiden lenker til en skrivebeskyttet oversikt over registrerte leveranser og uavklarte deployments (`/repository/:owner/:repo/admin/code-deliveries`), som bare er tilgjengelig for administratorer. Hver leveranse har også en skrivebeskyttet detaljvisning av verifiseringskjøringer og review-snapshots som kjøringene refererer til, samt status og fremdrift for synkronisering av leveransens evidens. Detaljvisningen viser opptil 25 deployment-/verifiseringsoppføringer per side med navigasjon til resten; en deployment kan derfor forekomme på flere sider hvis den har mange verifiseringskjøringer. Visningen viser lagret sammenligningsintervall opp mot leveransens låste base/head, men vurderer ikke om hele intervallet er dekket og oppretter ingen repositorygodkjenning. Manglende snapshot betyr ukjent grunnlag, ikke at reviews mangler.
+En engangsmigrering slår på registreringen for eksisterende repositories som aldri har hatt den aktivert. Repositories der administratorer har pauset registreringen, forblir pauset. Nye repositories får registrering på som standard. En repositoryadministrator kan pause eller gjenoppta registreringen fra adminsiden (`repositories.code_delivery_tracking`). Manuelle endringer skrives til audit-logg.
 
-Hele den tilgjengelige leveransehistorikken vurderes, også for repositories som allerede har registreringen slått på. `code_delivery_tracking_since` beholdes som en tidligere startdatogrense, men brukes ikke lenger til å avgrense registreringen. Eksisterende kodeleveranser, låste base/head-intervaller og lagrede godkjenningsgrunnlag beholdes. Det er ingen omstart eller nullstilling fra en valgt dato. Historikk som Nais ikke lenger tilbyr, eller deployments uten tilstrekkelig repository- og GitHub-grunnlag, kan ikke innlemmes automatisk.
+Adminsiden lenker til en skrivebeskyttet oversikt over registrerte leveranser og uavklarte deployments (`/repository/:owner/:repo/admin/code-deliveries`), som bare er tilgjengelig for administratorer. Hver leveranse har også en skrivebeskyttet detaljvisning av verifiseringskjøringer og review-snapshots som kjøringene refererer til, samt status og fremdrift for synkronisering av leveransens evidens. Detaljvisningen viser opptil 25 deployment-/verifiseringsoppføringer per side med navigasjon til resten; en deployment kan derfor forekomme på flere sider hvis den har mange verifiseringskjøringer. Visningen viser lagret sammenligningsintervall opp mot leveransens låste base/head, men vurderer ikke om hele intervallet er dekket og oppretter ingen repositorygodkjenning. Manglende snapshot betyr ukjent grunnlag, ikke at reviews mangler.
+
+Hele den tilgjengelige leveransehistorikken vurderes, også for repositories som allerede har registreringen slått på. `code_delivery_tracking_since` viser tidspunktet registreringen først ble slått på, ikke hvor langt tilbake den leser. Eksisterende kodeleveranser, låste base/head-intervaller og lagrede godkjenningsgrunnlag beholdes. Det er ingen omstart eller nullstilling fra en valgt dato. Historikk som Nais ikke lenger tilbyr, eller deployments uten tilstrekkelig repository- og GitHub-grunnlag, kan ikke innlemmes automatisk.
 
 ### Hvordan det kjøres
 
@@ -708,14 +710,14 @@ Nais-synken henter først hele den tilgjengelige historikken og går deretter ov
 
 Forgjengeren finnes kronologisk etter første koblede deployment `(created_at, id)`, med registreringstidspunkt som reserve for leveranser uten deployments. Eldre historikk kan legges til uten å endre intervallene til eksisterende leveranser.
 
-Etter hver periodiske synkronisering kjører `syncRepositoryCodeDeliveries` ([`code-delivery-sync.server.ts`](../app/lib/sync/code-delivery-sync.server.ts)) for opptil 100 deployments uten leveranse, sortert per repository etter opprettelsestidspunkt. Feil logges og stopper ikke synkroniseringen.
+Etter hver periodiske synkronisering kjører `syncRepositoryCodeDeliveries` ([`code-delivery-sync.server.ts`](../app/lib/sync/code-delivery-sync.server.ts)) for opptil 100 deployments uten leveranse, sortert per repository etter opprettelsestidspunkt. Når GitHub-kvoten faller under sikkerhetsbufferen, venter resten til en senere kjøring. Feil logges og stopper ikke synkroniseringen.
 
 For hvert deployment:
 
 1. `evaluateEstablishmentGrounds` ([`grounds.server.ts`](../app/lib/repository-code-delivery/grounds.server.ts)) avgjør grunnlaget mot GitHub:
    - GitHubs gjeldende repository-ID må være lik den lagrede, ellers `source_unauthorized`.
-   - Committen må ligge på repositoryets standardbranch, ellers `source_unauthorized`. Mangler repositoryet standardbranch, regnes det også som `source_unauthorized`.
-   - Mislykket oppslag av repository-ID eller branch (nettverksfeil, rate limit) gir `source_unknown`, ikke `source_unauthorized`.
+   - Hvis branchkontrollen bekrefter at committen ikke ligger på repositoryets standardbranch, gis `source_unauthorized`.
+   - Manglende standardbranch eller mislykket oppslag av repository-ID eller branch gir `source_unknown` og kan prøves på nytt.
    - Forrige leveranses head må være forfedre til deploymentets head (`ahead`). Mislykket oppslag gir `ancestry_unknown`, `behind` (eldre enn forrige leveranse, f.eks. forsinket innlesing) gir `ancestry_behind`, og `diverged` eller `identical` gir `ancestry_diverged`. Sjekken hoppes over for første leveranse og når SHA-en allerede har en leveranse.
 2. `establishCodeDeliveryForDeployment` ([`repository-code-delivery-establishment.server.ts`](../app/db/repository-code-delivery-establishment.server.ts)) skriver resultatet i én transaksjon, serialisert per repository:
    - Kjent SHA (søsken eller tilbakerulling) kobles til eksisterende leveranse og flytter ikke fremdriften.

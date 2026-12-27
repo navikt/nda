@@ -99,6 +99,29 @@ describe('syncRepositoryCodeDeliveries', () => {
     expect(evaluateEstablishmentGrounds).not.toHaveBeenCalled()
   })
 
+  it('defers registration when the GitHub rate-limit budget is already low', async () => {
+    getGitHubRateLimitRemaining.mockReturnValue(199)
+
+    await syncRepositoryCodeDeliveries()
+
+    expect(getRepositoryIdsWithCodeDeliveryTracking).not.toHaveBeenCalled()
+    expect(getDeploymentIdsAwaitingCodeDelivery).not.toHaveBeenCalled()
+  })
+
+  it('leaves the rest of the batch queued if the GitHub rate-limit budget runs low', async () => {
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([3, 1])
+    getGitHubRateLimitRemaining.mockReturnValue(200)
+    evaluateEstablishmentGrounds.mockImplementation(async () => {
+      getGitHubRateLimitRemaining.mockReturnValue(199)
+      return GROUNDS
+    })
+    establishCodeDeliveryForDeployment.mockResolvedValue({ outcome: 'created', deliveryId: 1 })
+
+    expect(await syncRepositoryCodeDeliveries()).toMatchObject({ created: 1, failed: 0 })
+    expect(evaluateEstablishmentGrounds).toHaveBeenCalledExactlyOnceWith(3)
+    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledExactlyOnceWith(3, GROUNDS)
+  })
+
   it('evaluates grounds and establishes deployments in the given order', async () => {
     getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([3, 1, 2])
     evaluateEstablishmentGrounds.mockResolvedValue(GROUNDS)

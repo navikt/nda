@@ -204,14 +204,20 @@ describe('evaluateEstablishmentGrounds', () => {
     expect(getCommitAncestryStatus).not.toHaveBeenCalled()
   })
 
-  it('reports an unauthorized source without a default branch', async () => {
-    getEstablishmentContext.mockResolvedValue({ ...context, defaultBranch: null })
+  it('reports a retryable unknown source until the default branch is synced', async () => {
+    getEstablishmentContext.mockResolvedValueOnce({ ...context, defaultBranch: null }).mockResolvedValueOnce(context)
 
     expect(await evaluateEstablishmentGrounds(1)).toEqual({
       confirmed: false,
-      reason: 'source_unauthorized',
+      reason: 'source_unknown',
       headSha: HEAD,
     })
     expect(isCommitOnBranch).not.toHaveBeenCalled()
+    expect(getCommitAncestryStatus).not.toHaveBeenCalled()
+
+    isCommitOnBranch.mockResolvedValue(true)
+    getCommitAncestryStatus.mockResolvedValue('ahead')
+
+    expect(await evaluateEstablishmentGrounds(1)).toEqual({ confirmed: true, baseSha: BASE, headSha: HEAD })
   })
 })
