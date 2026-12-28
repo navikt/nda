@@ -7,7 +7,7 @@ import { saveChecksRawSnapshot } from '~/db/github-data/checks-raw-snapshots.ser
 import { isChecksResultDefinitive } from '~/lib/github/checks-snapshot'
 import { getGitHubClient, getGitHubRateLimitError } from '~/lib/github/client.server'
 import { type GitHubRepositoryIdentity, getRepositoryIdentityById } from '~/lib/github/git.server'
-import { listCheckRunsForRef } from '~/lib/github/pr/checks.server'
+import { listAllCheckRunsForRef } from '~/lib/github/pr/checks.server'
 import { logger } from '~/lib/logger.server'
 import {
   assertGitHubRateLimitBudget,
@@ -23,10 +23,13 @@ async function fetchDeploymentChecks(identity: GitHubRepositoryIdentity | null, 
   }
   const { owner, name } = identity
   const observedAt = new Date()
-  const { checkRuns, apiVersion } = await listCheckRunsForRef(getGitHubClient(), owner, name, sha, {
-    filter: 'all',
-    beforePage: assertGitHubRateLimitBudget,
-  })
+  const { checkRuns, apiVersion } = await listAllCheckRunsForRef(
+    getGitHubClient(),
+    owner,
+    name,
+    sha,
+    assertGitHubRateLimitBudget,
+  )
   const isDefinitive = isChecksResultDefinitive(checkRuns)
   const maxObservations = checkRuns.length === 0 ? 2 : isDefinitive ? 1 : 24
   return { owner, name, observedAt, checkRuns, apiVersion, isDefinitive, maxObservations }

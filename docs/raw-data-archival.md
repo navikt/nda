@@ -38,7 +38,9 @@ Eksisterende compare-rader fra før rådataarkivet ble innført mangler en tilsv
 
 NDA arkiverer check runs for deploymentrader som registreres etter utrulling, også ved førstegangsimport av eldre leveranser. Innhentingen bruker samme GitHub-klient, paginering og rådatatabell som appflyten, men ber om alle tilgjengelige check runs for den deployede SHA-en uten filtrering på check suite, PR-head som reserve eller annotasjoner. Deployments venter på bekreftet repository-ID og full SHA.
 
-Et fullstendig, ikke-tomt arkivsnapshot for samme repository-ID og SHA kan gjenbrukes hvis det ble hentet etter deploymenttidspunktet. Ellers henter jobben fra GitHub. Flere deployments kan dele samme snapshot. Tomme svar og pågående checks hentes på nytt opptil henholdsvis 2 og 24 observasjoner. Et tomt svar betyr ikke at ingen checks har kjørt. Arkivjobben venter når det er 5 000 eller færre GitHub REST-kall igjen.
+Et fullstendig, ikke-tomt arkivsnapshot for samme repository-ID og SHA kan gjenbrukes hvis det ble hentet etter deploymenttidspunktet. Flere deployments kan dele samme snapshot. Hvis det ikke finnes et dekkende snapshot, teller jobben check suites for den deployede SHA-en. Med opptil 1 000 suiter henter den check runs direkte for SHA-en. Over grensen lister den alle suitene og henter check runs per suite, fordi GitHubs direkte oppslag bare dekker de 1 000 nyeste suitene.
+
+Avbrutte oppslag lagres ikke som snapshots. Tomme svar og pågående checks hentes på nytt opptil henholdsvis 2 og 24 observasjoner. Et tomt svar betyr ikke at ingen checks har kjørt. Arkivjobben venter når det er 5 000 eller færre GitHub REST-kall igjen.
 
 Arkivsnapshots merkes med `deployment_archive` i `github_checks_raw_snapshots`. De beholdes ved ordinær opprydding og brukes ikke i appflytens oppslag. Dermed beholdes den eksisterende godkjennings- og visningsoppførselen.
 

@@ -13,6 +13,7 @@ import { getGitHubClient } from '../client.server'
 import { type ApiVersionMetadata, captureApiVersionMetadata } from '../pr-snapshot'
 
 const ANNOTATION_CONCURRENCY_LIMIT = 5
+const CHECK_SUITE_LIMIT_FOR_REF = 1_000
 
 export type CheckRun = GitHubPRData['checks'][number]
 
@@ -34,6 +35,23 @@ function trackChecksApiVersion(
   return version
 }
 
+function createChecksPageReader(owner: string, repo: string, ref: string, beforePage?: () => void) {
+  let apiVersion: ApiVersionMetadata = { apiVersion: 'unknown', apiDeprecatedAt: null, apiSunsetAt: null }
+  return {
+    read<T>(page: { url: string; headers: Record<string, unknown>; data: T }): T {
+      if (beforePage && typeof page.url !== 'string') {
+        throw new Error('GitHub checks pagination returned a synthetic page instead of an HTTP response')
+      }
+      apiVersion = trackChecksApiVersion(owner, repo, ref, page.headers, apiVersion)
+      if (typeof page.headers.link === 'string' && page.headers.link.includes('rel="next"')) beforePage?.()
+      return page.data
+    },
+    get apiVersion() {
+      return apiVersion
+    },
+  }
+}
+
 export async function listCheckRunsForRef(
   client: OctokitClient,
   owner: string,
@@ -41,21 +59,55 @@ export async function listCheckRunsForRef(
   ref: string,
   options?: { filter: 'all'; beforePage: () => void },
 ) {
-  let apiVersion: ApiVersionMetadata = { apiVersion: 'unknown', apiDeprecatedAt: null, apiSunsetAt: null }
+  const pages = createChecksPageReader(owner, repo, ref, options?.beforePage)
   options?.beforePage()
   const checkRuns: RawCheckRun[] = await client.paginate(
     client.checks.listForRef,
     { owner, repo, ref, per_page: 100, ...(options && { filter: options.filter }) },
-    (page) => {
-      if (options && typeof page.url !== 'string') {
-        throw new Error('GitHub check run pagination returned a synthetic page instead of an HTTP response')
-      }
-      apiVersion = trackChecksApiVersion(owner, repo, ref, page.headers, apiVersion)
-      if (page.headers.link?.includes('rel="next"')) options?.beforePage()
-      return page.data
-    },
+    pages.read,
   )
-  return { checkRuns, apiVersion }
+  return { checkRuns, apiVersion: pages.apiVersion }
+}
+
+export async function listAllCheckRunsForRef(
+  client: OctokitClient,
+  owner: string,
+  repo: string,
+  ref: string,
+  beforePage: () => void,
+) {
+  const scope = { owner, repo, ref }
+  beforePage()
+  const { data } = await client.checks.listSuitesForRef({ ...scope, per_page: 1 })
+  const suiteCount = data.total_count
+  if (!Number.isSafeInteger(suiteCount) || suiteCount < 0) {
+    throw new Error('GitHub did not return a valid check suite count')
+  }
+  if (suiteCount <= CHECK_SUITE_LIMIT_FOR_REF) {
+    return listCheckRunsForRef(client, owner, repo, ref, { filter: 'all', beforePage })
+  }
+
+  const pages = createChecksPageReader(owner, repo, ref, beforePage)
+  beforePage()
+  const suiteIds = new Set(
+    await client.paginate(client.checks.listSuitesForRef, { ...scope, per_page: 100 }, (page) =>
+      pages.read(page).map(({ id }) => id),
+    ),
+  )
+  if (suiteIds.size < suiteCount) {
+    throw new Error('GitHub returned fewer check suites than reported for the commit')
+  }
+  const checkRuns: RawCheckRun[] = []
+  for (const check_suite_id of suiteIds) {
+    beforePage()
+    const suiteRuns = await client.paginate(
+      client.checks.listForSuite,
+      { owner, repo, check_suite_id, filter: 'all', per_page: 100 },
+      pages.read,
+    )
+    for (const run of suiteRuns) checkRuns.push(run)
+  }
+  return { checkRuns, apiVersion: pages.apiVersion }
 }
 
 function filterCheckRunsByCheckSuite<T extends { check_suite: { id: number } | null }>(
