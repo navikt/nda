@@ -92,6 +92,7 @@ export function getPool(): Pool {
 const syncClientStore = new AsyncLocalStorage<PoolClient>()
 
 export const SYNC_ADVISORY_LOCK_KEY = 839_201_471
+export const REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY = 839_201_473
 
 const MONITORED_APP_SYNC_LOCK_NAMESPACE = 839_201_472
 
@@ -127,13 +128,11 @@ export function getSyncClient(): PoolClient | undefined {
   return syncClientStore.getStore()
 }
 
-export async function withSyncClient<T>(fn: () => Promise<T>): Promise<T | null> {
+export async function withSyncClient<T>(fn: () => Promise<T>, lockKey = SYNC_ADVISORY_LOCK_KEY): Promise<T | null> {
   const client = await getPool().connect()
   let destroyed = false
   try {
-    const { rows } = await client.query<{ locked: boolean }>(
-      `SELECT pg_try_advisory_lock(${SYNC_ADVISORY_LOCK_KEY}) AS locked`,
-    )
+    const { rows } = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1) AS locked', [lockKey])
     if (!rows[0].locked) {
       return null
     }
@@ -142,7 +141,7 @@ export async function withSyncClient<T>(fn: () => Promise<T>): Promise<T | null>
       return await syncClientStore.run(client, fn)
     } finally {
       try {
-        await client.query(`SELECT pg_advisory_unlock(${SYNC_ADVISORY_LOCK_KEY})`)
+        await client.query('SELECT pg_advisory_unlock($1)', [lockKey])
       } catch (unlockError) {
         logger.error('Failed to release advisory lock, destroying connection', unlockError)
         destroyed = true
