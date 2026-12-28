@@ -112,6 +112,10 @@ function makeSiblingWork(id = 10): SiblingWork {
     four_eyes_status: 'pending_sibling_resolution',
     repository_id: 1,
     verification_repository_id: 1,
+    repository_code_delivery_id: 21,
+    github_pr_number: null,
+    deployment_source: 'nais_deployment',
+    deployment_source_id: 'deploy-1',
     sibling_wait_candidate_id: 2,
     sibling_wait_basis: null,
     sibling_wait_checked_at: null,
@@ -193,13 +197,29 @@ describe('verifyDeploymentsFourEyes', () => {
     mockIsAppBlockedByRunningJob.mockResolvedValue(false)
     mockRateLimitRemaining.mockReturnValue(null)
     mockRunVerification.mockResolvedValue({ status: 'approved' })
-    vi.mocked(getDueSiblingWaiters).mockResolvedValueOnce([makeSiblingWork(10), makeSiblingWork(11)])
+    vi.mocked(getDueSiblingWaiters).mockResolvedValueOnce([makeSiblingWork(10)])
     vi.mocked(runSiblingVerification).mockResolvedValueOnce('applied').mockResolvedValueOnce('unchanged')
-    const run = verifyDeploymentsFourEyes({ monitored_app_id: 10, limit: 1 })
+    const run = verifyDeploymentsFourEyes({ monitored_app_id: 10, limit: 1 }, [makeSiblingWork(11)])
     await vi.runAllTimersAsync()
     expect(await run).toEqual({ verified: 3, failed: 0, skipped: 0, remaining: 1 })
     expect(mockRunVerification).toHaveBeenCalledOnce()
     expect(runSiblingVerification).toHaveBeenCalledTimes(2)
+    expect(runWithDeploymentLogContext).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        operation: 'verify_sibling',
+        sibling_verification_role: 'waiter',
+        deployment_id: 10,
+        deployment_url: 'https://nda.ansatt.nav.no/team/team-fjord/env/prod/app/glad-fjord/deployments/10',
+        repository_code_delivery_id: 21,
+      }),
+      expect.any(Function),
+    )
+    expect(runWithDeploymentLogContext).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ operation: 'verify_sibling', sibling_verification_role: 'blocking_candidate' }),
+      expect.any(Function),
+    )
   })
 
   it('surfaces unserviceable waiters with bounded queue diagnostics and no verification calls', async () => {
@@ -265,6 +285,7 @@ describe('verifyDeploymentsFourEyes', () => {
       1,
       expect.objectContaining({
         deployment_id: 1,
+        operation: 'verify_deployment',
         deployment_url: 'https://nda.ansatt.nav.no/team/team-fjord/env/prod/app/glad-fjord/deployments/1',
         repository_id: 9,
         repository_code_delivery_id: 21,

@@ -17,6 +17,13 @@ export interface SiblingWork {
   created_at: string
   four_eyes_status: string
   environment_name: string
+  team_slug: string
+  app_name: string
+  repository_code_delivery_id: number | null
+  github_pr_number: number | null
+  deployment_source: string
+  deployment_source_id: string | null
+  nais_deployment_id: string | null
   detected_github_owner: string
   detected_github_repo_name: string
   default_branch: string

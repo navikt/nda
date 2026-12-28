@@ -21,13 +21,54 @@ import { isApprovedStatus, REVERIFIABLE_STATUSES, REVERIFIABLE_STATUSES_SQL } fr
 import { VALID_COMMIT_SHA_SQL } from '~/lib/git-constants'
 import { getGitHubRateLimitRemaining } from '~/lib/github'
 import { getRepositoryIdentityById, parseWorkflowRunUrl, type WorkflowTriggerConfig } from '~/lib/github/git.server'
-import { getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
+import { type DeploymentLogContext, getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 import { refreshCommitChecksOnly, runVerification } from '~/lib/verification'
 import { runSiblingVerification, siblingDeferUntil } from '~/lib/verification/sibling-retry.server'
 import { syncDeploymentCoauthors } from './commit-coauthor-sync.server'
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from './goal-keyword-sync.server'
 
 const RATE_LIMIT_SAFETY_BUFFER = 200
+
+function deploymentLogContext(
+  deployment: {
+    id: number
+    monitored_app_id: number
+    team_slug: string
+    environment_name: string
+    app_name: string
+    repository_id?: number | null
+    repository_code_delivery_id?: number | null
+    commit_sha: string | null
+    github_pr_number: number | null
+    four_eyes_status: string
+    deployment_source?: string
+    deployment_source_id?: string | null
+    nais_deployment_id: string | null
+  },
+  operation: NonNullable<DeploymentLogContext['operation']>,
+): DeploymentLogContext {
+  return {
+    operation,
+    deployment_id: deployment.id,
+    deployment_url: ndaDeploymentUrl(
+      encodeURIComponent(deployment.team_slug),
+      encodeURIComponent(deployment.environment_name),
+      encodeURIComponent(deployment.app_name),
+      deployment.id,
+    ),
+    deployment_source: deployment.deployment_source,
+    deployment_source_id: deployment.deployment_source_id ?? deployment.nais_deployment_id,
+    app_id: deployment.monitored_app_id,
+    app_name: deployment.app_name,
+    team_slug: deployment.team_slug,
+    environment_name: deployment.environment_name,
+    repository_id: deployment.repository_id ?? null,
+    repository_code_delivery_id: deployment.repository_code_delivery_id ?? null,
+    commit_sha: deployment.commit_sha,
+    pr_number: deployment.github_pr_number,
+    four_eyes_status: deployment.four_eyes_status,
+  }
+}
 
 // Deployments whose four_eyes_status is already resolved (i.e. not in REVERIFIABLE_STATUSES) are never
 // picked up again by verifyDeploymentsFourEyes(), since their status won't change. Checks are independent
@@ -259,38 +300,17 @@ export async function verifyDeploymentsFourEyes(
       }
 
       const { commit_sha: commitSha, default_branch: defaultBranch } = deployment
-      const success = await runWithDeploymentLogContext(
-        {
-          deployment_id: deployment.id,
-          deployment_url: ndaDeploymentUrl(
-            encodeURIComponent(deployment.team_slug),
-            encodeURIComponent(deployment.environment_name),
-            encodeURIComponent(deployment.app_name),
-            deployment.id,
-          ),
-          deployment_source: deployment.deployment_source,
-          deployment_source_id: deployment.deployment_source_id ?? deployment.nais_deployment_id,
-          app_id: deployment.monitored_app_id,
-          app_name: deployment.app_name,
-          team_slug: deployment.team_slug,
-          environment_name: deployment.environment_name,
-          repository_id: deployment.repository_id ?? null,
-          repository_code_delivery_id: deployment.repository_code_delivery_id ?? null,
-          commit_sha: commitSha,
-          pr_number: deployment.github_pr_number,
-          four_eyes_status: deployment.four_eyes_status,
-        },
-        () =>
-          verifySingleDeployment(
-            deployment.id,
-            commitSha,
-            `${deployment.detected_github_owner}/${deployment.detected_github_repo_name}`,
-            deployment.environment_name,
-            deployment.trigger_url,
-            defaultBranch,
-            deployment.monitored_app_id,
-            deployment.commit_coauthor_usernames != null,
-          ),
+      const success = await runWithDeploymentLogContext(deploymentLogContext(deployment, 'verify_deployment'), () =>
+        verifySingleDeployment(
+          deployment.id,
+          commitSha,
+          `${deployment.detected_github_owner}/${deployment.detected_github_repo_name}`,
+          deployment.environment_name,
+          deployment.trigger_url,
+          defaultBranch,
+          deployment.monitored_app_id,
+          deployment.commit_coauthor_usernames != null,
+        ),
       )
 
       if (success) {
@@ -373,14 +393,22 @@ export async function verifyDeploymentsFourEyes(
       }
       if (candidate) siblingStats.candidates++
       else siblingStats.waiters++
-      try {
-        const outcome = await runSiblingVerification(work, candidate)
-        siblingStats[outcome]++
-      } catch (error) {
-        logger.error('Sibling verification attempt failed', { deploymentId: work.id, error })
-        await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
-        siblingStats.deferred++
-      }
+      await runWithDeploymentLogContext(
+        {
+          ...deploymentLogContext(work, 'verify_sibling'),
+          sibling_verification_role: candidate ? 'blocking_candidate' : 'waiter',
+        },
+        async () => {
+          try {
+            const outcome = await runSiblingVerification(work, candidate)
+            siblingStats[outcome]++
+          } catch (error) {
+            logger.error('Sibling verification attempt failed', { deploymentId: work.id, error })
+            await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
+            siblingStats.deferred++
+          }
+        },
+      )
     }
     logger.info('Sibling verification cycle complete', {
       monitoredAppId: filters.monitored_app_id,

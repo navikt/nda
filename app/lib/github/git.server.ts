@@ -247,7 +247,12 @@ async function resolveWorkflowRun(
       response.url.toLowerCase() === `https://api.github.com/repos/${owner}/${repo}/actions/runs/${runId}`.toLowerCase()
     ) {
       onNotFound?.()
-      logger.info(`ℹ️ Workflow run ${runId} not found for ${owner}/${repo}`)
+      logger.info('Workflow run not found', {
+        github_repo: `${owner}/${repo}`,
+        github_workflow_run_id: runId,
+        workflow_lookup_outcome: 'not_found',
+        status_code: status,
+      })
       return null
     }
     const stack = error instanceof Error ? error.stack : undefined
