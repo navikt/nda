@@ -6,7 +6,7 @@ import { type BoardObjectiveProgress, getBoardObjectiveProgress, getDevTeamStats
 import { getDevTeamBySlug } from '~/db/dev-teams.server'
 import { getSectionBySlug } from '~/db/sections.server'
 import { requireUser } from '~/lib/auth.server'
-import { type BoardPeriodType, formatBoardLabel, getCurrentPeriod, getPeriodsForYear } from '~/lib/board-periods'
+import { type BoardPeriodType, formatBoardLabel, getAvailableBoardPeriods, getCurrentPeriod } from '~/lib/board-periods'
 import type { Route } from './+types/sections.$sectionSlug.teams.$devTeamSlug.dashboard'
 
 export function meta({ loaderData: data }: Route.MetaArgs) {
@@ -19,11 +19,10 @@ export async function loader({ request, params, url }: Route.LoaderArgs) {
   if (!devTeam) throw new Response('Utviklingsteam ikke funnet', { status: 404 })
 
   const periodType = (url.searchParams.get('periodType') as BoardPeriodType) || 'tertiary'
-  const periodLabel = url.searchParams.get('period') || getCurrentPeriod(periodType).label
-
-  const year = new Date().getFullYear()
-  const periods = getPeriodsForYear(periodType, year)
-  const selectedPeriod = periods.find((p) => p.label === periodLabel) ?? getCurrentPeriod(periodType)
+  const periodLabel = url.searchParams.get('period')
+  const date = new Date()
+  const periods = getAvailableBoardPeriods(periodType, date)
+  const selectedPeriod = periods.find((p) => p.label === periodLabel) ?? getCurrentPeriod(periodType, date)
 
   const boards = await getBoardsByDevTeam(devTeam.id)
   const currentBoard = boards.find((b) => b.period_label === selectedPeriod.label && b.period_type === periodType)

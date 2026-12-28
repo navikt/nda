@@ -18,7 +18,7 @@ import { Form, Link } from 'react-router'
 import { ActionAlert } from '~/components/ActionAlert'
 import { AddAppsDialog, type AddableApp } from '~/components/AddAppsDialog'
 import { type RoleMember, RoleMembersSection } from '~/components/RoleMembersSection'
-import { type BoardPeriodType, formatBoardLabel, getPeriodsForYear } from '~/lib/board-periods'
+import { type BoardPeriodType, formatBoardLabel, getAvailableBoardPeriods } from '~/lib/board-periods'
 
 type BoardView = {
   id: number
@@ -185,8 +185,8 @@ function BoardsSection({
 
 function CreateBoardForm({ teamName, onCancel }: { teamName: string; onCancel: () => void }) {
   const [periodType, setPeriodType] = useState<BoardPeriodType>('tertiary')
-  const year = new Date().getFullYear()
-  const periods = getPeriodsForYear(periodType, year)
+  const [date] = useState(() => new Date())
+  const periods = getAvailableBoardPeriods(periodType, date)
 
   const [selectedPeriod, setSelectedPeriod] = useState(periods[0])
 
@@ -213,7 +213,7 @@ function CreateBoardForm({ teamName, onCancel }: { teamName: string; onCancel: (
               onChange={(e) => {
                 const type = e.target.value as BoardPeriodType
                 setPeriodType(type)
-                const newPeriods = getPeriodsForYear(type, year)
+                const newPeriods = getAvailableBoardPeriods(type, date)
                 setSelectedPeriod(newPeriods[0])
               }}
             >

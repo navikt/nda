@@ -105,3 +105,12 @@ export function getPeriodsForYear(type: BoardPeriodType, year: number): BoardPer
     return getCurrentPeriod(type, new Date(year, month, 15))
   })
 }
+
+export function getAvailableBoardPeriods(type: BoardPeriodType, date: Date): BoardPeriod[] {
+  const year = date.getFullYear()
+  const periods = getPeriodsForYear(type, year)
+  if (getCurrentPeriod(type, date).end === `${year}-12-31`) {
+    periods.push(getCurrentPeriod(type, new Date(year + 1, 0, 1)))
+  }
+  return periods
+}
