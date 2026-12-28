@@ -6,6 +6,8 @@ const {
   withSyncClient,
   getAllMonitoredApplications,
   cleanupOldSyncJobs,
+  repositoryAssessmentLockKey,
+  syncRepositoryCodeDeliveryAssessmentSnapshots,
   syncRepositoryCodeDeliveries,
   reverifyPendingChecks,
   verifyDeploymentsFourEyes,
@@ -20,6 +22,8 @@ const {
   withSyncClient: vi.fn(),
   getAllMonitoredApplications: vi.fn(),
   cleanupOldSyncJobs: vi.fn(),
+  repositoryAssessmentLockKey: 839_201_473,
+  syncRepositoryCodeDeliveryAssessmentSnapshots: vi.fn(),
   syncRepositoryCodeDeliveries: vi.fn(),
   reverifyPendingChecks: vi.fn(),
   verifyDeploymentsFourEyes: vi.fn(),
@@ -30,7 +34,10 @@ const {
   loggerError: vi.fn(),
 }))
 
-vi.mock('~/db/connection.server', () => ({ withSyncClient }))
+vi.mock('~/db/connection.server', () => ({
+  withSyncClient,
+  REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY: repositoryAssessmentLockKey,
+}))
 vi.mock('~/db/sibling-verification.server', () => ({
   getBlockingSiblingCandidates: vi.fn().mockResolvedValue([]),
   deferSiblingWork: vi.fn().mockResolvedValue(true),
@@ -44,7 +51,10 @@ vi.mock('~/db/sync-jobs.server', () => ({ cleanupOldSyncJobs, SYNC_INTERVAL_MS: 
 vi.mock('~/lib/logger.server', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: loggerError },
 }))
-vi.mock('../code-delivery-sync.server', () => ({ syncRepositoryCodeDeliveries }))
+vi.mock('../code-delivery-sync.server', () => ({
+  syncRepositoryCodeDeliveries,
+  syncRepositoryCodeDeliveryAssessmentSnapshots,
+}))
 vi.mock('../deployment-checks-archive.server', () => ({ archiveChecksForNewDeployments }))
 vi.mock('../github-verify.server', () => ({
   CHECKS_REVERIFY_LIMIT_PER_APP: 10,
@@ -57,9 +67,10 @@ vi.mock('../with-sync-lock.server', () => ({ withSyncLock }))
 vi.mock('~/lib/slack/client.server', () => ({ sendPendingDeployNotifications: vi.fn().mockResolvedValue(0) }))
 
 import { deferSiblingWork, getBlockingSiblingCandidates } from '~/db/sibling-verification.server'
-import { runPeriodicSync, syncNewDeploymentsWithLock } from '../scheduler.server'
+import { runPeriodicSync, startPeriodicSync, syncNewDeploymentsWithLock } from '../scheduler.server'
 
 afterEach(() => {
+  if (vi.isFakeTimers()) vi.clearAllTimers()
   vi.useRealTimers()
 })
 
@@ -144,6 +155,47 @@ describe('syncNewDeploymentsWithLock', () => {
     expect(cacheCheckLogsWithLock).toHaveBeenCalledWith(7)
     expect(archiveChecksForNewDeployments).toHaveBeenCalledAfter(cacheCheckLogsWithLock)
     expect(archiveChecksForNewDeployments).toHaveBeenCalledBefore(cleanupOldSnapshots)
+    expect(syncRepositoryCodeDeliveryAssessmentSnapshots).not.toHaveBeenCalled()
+  })
+
+  it('schedules repository assessments independently and reschedules after contention or failure', async () => {
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    let finishMain!: () => void
+    const main = new Promise<void>((resolve) => {
+      finishMain = resolve
+    })
+    let assessmentLockAttempts = 0
+    withSyncClient.mockImplementation(async (run, lockKey) => {
+      if (lockKey === undefined) return main
+      expect(lockKey).toBe(repositoryAssessmentLockKey)
+      return ++assessmentLockAttempts === 1 ? null : run()
+    })
+    const downloadError = new Error('download failed')
+    syncRepositoryCodeDeliveryAssessmentSnapshots.mockRejectedValueOnce(downloadError).mockResolvedValue(undefined)
+
+    try {
+      startPeriodicSync()
+      startPeriodicSync()
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(withSyncClient).toHaveBeenCalledTimes(2)
+      expect(syncRepositoryCodeDeliveryAssessmentSnapshots).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(syncRepositoryCodeDeliveryAssessmentSnapshots).toHaveBeenCalledOnce()
+      expect(loggerError).toHaveBeenCalledWith(
+        expect.stringContaining('assessment snapshot sync failed'),
+        downloadError,
+      )
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(syncRepositoryCodeDeliveryAssessmentSnapshots).toHaveBeenCalledTimes(2)
+      expect(withSyncClient).toHaveBeenCalledTimes(4)
+    } finally {
+      finishMain()
+      await vi.advanceTimersByTimeAsync(0)
+    }
   })
 
   it('selects candidates once globally and forwards them only to their app job', async () => {

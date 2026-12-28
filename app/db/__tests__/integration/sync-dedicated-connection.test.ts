@@ -1,6 +1,6 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { SYNC_ADVISORY_LOCK_KEY } from '~/db/connection.server'
+import { REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY, SYNC_ADVISORY_LOCK_KEY } from '~/db/connection.server'
 import { truncateAllTables } from './helpers'
 
 let pool: Pool
@@ -18,6 +18,34 @@ afterEach(async () => {
 })
 
 describe('withSyncClient advisory lock', () => {
+  it('allows repository assessments alongside main sync but excludes a second assessment session', async () => {
+    const { pool: appPool, withSyncClient } = await import('~/db/connection.server')
+    const backendPid = async () => {
+      const { rows } = await appPool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      return rows[0].pid
+    }
+
+    const result = await withSyncClient(async () => {
+      const mainPid = await backendPid()
+      const assessmentPid = await withSyncClient(async () => {
+        const concurrentAssessment = await withSyncClient(
+          async () => 'should-not-run',
+          REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
+        )
+        expect(concurrentAssessment).toBeNull()
+        return backendPid()
+      }, REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY)
+      expect(await backendPid()).toBe(mainPid)
+      return { mainPid, assessmentPid }
+    })
+
+    expect(result?.assessmentPid).toEqual(expect.any(Number))
+    expect(result?.assessmentPid).not.toBe(result?.mainPid)
+    await expect(withSyncClient(backendPid, REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY)).resolves.toEqual(
+      expect.any(Number),
+    )
+  })
+
   it('should acquire lock and run function', async () => {
     const { withSyncClient } = await import('~/db/connection.server')
 
