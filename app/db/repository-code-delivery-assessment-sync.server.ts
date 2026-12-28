@@ -54,18 +54,6 @@ export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
   limit: number,
 ): Promise<RepositoryCodeDeliveryAssessmentSyncCandidate[]> {
   return withTransaction(async (client) => {
-    await client.query(
-      `INSERT INTO repository_code_delivery_assessment_sync (delivery_id)
-       SELECT delivery.id
-       FROM repository_code_deliveries delivery
-       WHERE NOT EXISTS (
-         SELECT 1
-         FROM repository_code_delivery_assessment_sync existing
-         WHERE existing.delivery_id = delivery.id
-       )
-       ON CONFLICT (delivery_id) DO NOTHING`,
-    )
-
     const { rows } = await client.query<RepositoryCodeDeliveryAssessmentSyncCandidate>(
       `WITH candidates AS (
          SELECT sync.delivery_id
@@ -99,6 +87,20 @@ export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
     )
     return rows.map((row) => ({ ...row, githubRepoId: Number(row.githubRepoId) }))
   })
+}
+
+export async function backfillRepositoryCodeDeliveryAssessmentSyncQueue(): Promise<void> {
+  await pool.query(
+    `INSERT INTO repository_code_delivery_assessment_sync (delivery_id)
+     SELECT delivery.id
+     FROM repository_code_deliveries delivery
+     WHERE NOT EXISTS (
+       SELECT 1
+       FROM repository_code_delivery_assessment_sync existing
+       WHERE existing.delivery_id = delivery.id
+     )
+     ON CONFLICT (delivery_id) DO NOTHING`,
+  )
 }
 
 export async function getRepositoryCodeDeliveryAssessmentSyncProgress(

@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
+  backfillRepositoryCodeDeliveryAssessmentSyncQueue,
   claimRepositoryCodeDeliveryAssessmentSyncCandidates,
   deferRepositoryCodeDeliveryAssessmentSync,
   enqueueRepositoryCodeDeliveryAssessmentSync,
@@ -150,6 +151,8 @@ describe('repository code delivery assessment sync queue', () => {
   it('queues deliveries without a legacy tracking start date and keeps progress across rate-limit deferrals', async () => {
     const deliveryId = await createDelivery()
 
+    expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([])
+    await backfillRepositoryCodeDeliveryAssessmentSyncQueue()
     expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([
       expect.objectContaining({ deliveryId }),
     ])
