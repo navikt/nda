@@ -25,6 +25,7 @@ const counts = {
   repositorySnapshotsCompleted: 2,
   repositorySnapshotsPermanentlyFailed: 0,
   repositoryDeploymentsWithoutCodeDelivery: 7,
+  deploymentsWithoutKeyResult: 11,
 }
 
 function observeMetrics() {
@@ -58,6 +59,7 @@ describe('monitoring metrics', () => {
       ['nda_repository_snapshots_completed', 2],
       ['nda_repository_snapshots_permanently_failed', 0],
       ['nda_repository_deployments_without_code_delivery', 7],
+      ['nda_deployments_without_key_result', 11],
       ['nda_monitoring_snapshot_timestamp_seconds', Date.now() / 1000],
     ])
     expect(readMonitoringMetrics).toHaveBeenCalledTimes(1)
