@@ -1,5 +1,5 @@
 import { metrics } from '@opentelemetry/api'
-import { readMonitoringMetrics, readRepositoryDeploymentsWithoutFourEyes } from '~/db/monitoring-metrics.server'
+import { readMonitoringMetrics, readRepositoryFourEyesMetrics } from '~/db/monitoring-metrics.server'
 import { logger } from './logger.server'
 
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000
@@ -50,12 +50,23 @@ export function startMonitoringMetrics(): void {
   const deploymentsWithoutKeyResult = meter.createObservableGauge('nda_deployments_without_key_result', {
     description: 'Deployments in the audit period without an active link to a key result',
   })
+  const deploymentsInAuditPeriod = meter.createObservableGauge('nda_deployments_in_audit_period', {
+    description: 'Deployments in the same audit period as the key-result link count',
+  })
   const appDeploymentsWithoutFourEyes = meter.createObservableGauge('nda_app_deployments_without_four_eyes', {
     description: 'Deployments in the audit period with a confirmed lack of current approval in the application view',
   })
+  const appDeploymentsWithResolvedFourEyes = meter.createObservableGauge(
+    'nda_app_deployments_with_resolved_four_eyes',
+    { description: 'Deployments in the application audit period with approval or a confirmed lack of approval' },
+  )
   const repositoryDeploymentsWithoutFourEyes = meter.createObservableGauge(
     'nda_repository_deployments_without_four_eyes',
     { description: 'Deployments in the audit period with uncovered commits in the repository view' },
+  )
+  const repositoryDeploymentsWithResolvedFourEyes = meter.createObservableGauge(
+    'nda_repository_deployments_with_resolved_four_eyes',
+    { description: 'Deployments in the repository audit period with an approved or unapproved code delivery' },
   )
   const refreshedTimestamp = meter.createObservableGauge('nda_monitoring_snapshot_timestamp_seconds', {
     description: 'Unix timestamp of the last successful monitoring snapshot',
@@ -72,7 +83,7 @@ export function startMonitoringMetrics(): void {
     'Failed to refresh monitoring metrics',
   )
   const getRepositoryApprovalSnapshot = startSnapshotRefresh(
-    readRepositoryDeploymentsWithoutFourEyes,
+    readRepositoryFourEyesMetrics,
     REPOSITORY_APPROVAL_REFRESH_INTERVAL_MS,
     'Failed to refresh repository four-eyes metrics',
   )
@@ -89,12 +100,15 @@ export function startMonitoringMetrics(): void {
         result.observe(repositorySnapshotsPermanentlyFailed, counts.repositorySnapshotsPermanentlyFailed)
         result.observe(repositoryDeploymentsWithoutCodeDelivery, counts.repositoryDeploymentsWithoutCodeDelivery)
         result.observe(deploymentsWithoutKeyResult, counts.deploymentsWithoutKeyResult)
+        result.observe(deploymentsInAuditPeriod, counts.deploymentsInAuditPeriod)
         result.observe(appDeploymentsWithoutFourEyes, counts.appDeploymentsWithoutFourEyes)
+        result.observe(appDeploymentsWithResolvedFourEyes, counts.appDeploymentsWithResolvedFourEyes)
         result.observe(refreshedTimestamp, timestamp)
       }
       const repositoryApproval = getRepositoryApprovalSnapshot()
       if (repositoryApproval) {
-        result.observe(repositoryDeploymentsWithoutFourEyes, repositoryApproval.value)
+        result.observe(repositoryDeploymentsWithoutFourEyes, repositoryApproval.value.withoutFourEyes)
+        result.observe(repositoryDeploymentsWithResolvedFourEyes, repositoryApproval.value.withResolvedFourEyes)
         result.observe(repositoryApprovalTimestamp, repositoryApproval.timestamp)
       }
     },
@@ -106,9 +120,12 @@ export function startMonitoringMetrics(): void {
       repositorySnapshotsPermanentlyFailed,
       repositoryDeploymentsWithoutCodeDelivery,
       deploymentsWithoutKeyResult,
+      deploymentsInAuditPeriod,
       appDeploymentsWithoutFourEyes,
+      appDeploymentsWithResolvedFourEyes,
       refreshedTimestamp,
       repositoryDeploymentsWithoutFourEyes,
+      repositoryDeploymentsWithResolvedFourEyes,
       repositoryApprovalTimestamp,
     ],
   )

@@ -318,14 +318,19 @@ NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, te
 | `nda_repository_snapshots_permanently_failed` | Kodeleveranser som mangler gjeldende data og der nedlastingen har feilet permanent. |
 | `nda_repository_deployments_without_code_delivery` | Deployments med kjent repository-ID, men uten kobling til en kodeleveranse, også når koblingen ikke kan opprettes automatisk. |
 | `nda_deployments_without_key_result` | Deployments fra og med gjeldende revisjonsstartår som mangler en aktiv kobling til et nøkkelresultat. Uten angitt startår telles all historikk. En kobling bare til et mål eller en ekstern lenke teller ikke. |
+| `nda_deployments_in_audit_period` | Alle deployments i samme revisjonsperiode som nøkkelresultatmålingen, uavhengig av kobling og godkjenning. |
 | `nda_app_deployments_without_four_eyes` | Deployments der appvisningen har konstatert manglende fireøyegodkjenning. Ventende, eldre (legacy), ikke sporbare og feilede vurderinger er utelatt. |
+| `nda_app_deployments_with_resolved_four_eyes` | Deployments i appens revisjonsperiode med en godkjent status eller bekreftet manglende godkjenning. |
 | `nda_repository_deployments_without_four_eyes` | Deployments der repositoryvisningen har konstatert at minst én commit mangler godkjenning. Ufullstendige vurderinger og deployments uten leveransekobling er utelatt. Hver deployment telles selv om flere peker på samme kodeleveranse. |
+| `nda_repository_deployments_with_resolved_four_eyes` | Deployments i repositoryets revisjonsperiode med en avklart kodeleveranse: alle commits er dekket, eller godkjenning mangler. Ankre uten kodeendringer, ufullstendig grunnlag og manglende leveransekoblinger er utelatt. |
 | `nda_monitoring_snapshot_timestamp_seconds` | Tidspunkt for siste vellykkede oppdatering. Ved feil beholdes forrige verdi og tidsstempel. |
 | `nda_repository_four_eyes_snapshot_timestamp_seconds` | Tidspunkt for siste vellykkede oppdatering av fireøyemålingen for repositoryvisningen. Ved feil beholdes forrige verdi og tidsstempel. |
 
 Begge fireøyemålingene bruker statusen som gjelder nå, også ved godkjenning etter deployment. De teller fra og med revisjonsstartåret, eller hele historikken når startåret ikke er angitt. Appmålingen bruker appens gjeldende repositorykobling, mens repositorymålingen bruker repositoryet som deploymenten tilhører, også etter et repositorybytte. Målingene bygger på ulike vurderinger og skal ikke summeres.
 
 Nedlastingsfremdrift er `100 × fullførte / registrerte`. Vis ingen prosent når antallet registrerte er null. Dette er bare et estimat for kjente kodeleveranser: se også på manglende koblinger. Deployments uten repository-ID inngår ikke i dette koblingstallet.
+
+Dekning er `100 × (1 − antall som mangler / nevner)`. Bruk `nda_deployments_in_audit_period` for nøkkelresultater og `nda_*_deployments_with_resolved_four_eyes` for den tilsvarende fireøyevisningen. Vis ingen prosent når nevneren er null. Beregn forholdet per replika før du velger ferskeste verdi med tidsstempelet for det samme øyeblikksbildet. Fireøyeprosenten gjelder bare avklarte vurderinger, ikke hele revisjonsperioden.
 
 Filtrer på riktig NDA-instansmiljø i Grafana. Prod-replikaene leser samme database, så ikke bruk `sum` på tvers av podene. Bruk for eksempel `max` per måling for en enkel oversikt, og bruk tidsstempelet til å sjekke om tallene er ferske. Replikaene kan vise litt ulike tall mellom oppdateringene.
 

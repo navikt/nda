@@ -6,7 +6,7 @@ import type { UserIdentity } from '~/lib/auth.server'
 import { assessRepositoryDeliveryApproval } from '~/lib/repository-code-delivery/approval-assessment'
 import { action as revocationAction } from '~/routes/repository.$owner.$repo.admin.code-deliveries.$deliveryId.actions.server'
 import { action as approvalAction } from '~/routes/repository.$owner.$repo.approvals.$deliveryId.actions.server'
-import { readRepositoryDeploymentsWithoutFourEyes } from '../../monitoring-metrics.server'
+import { readRepositoryFourEyesMetrics } from '../../monitoring-metrics.server'
 import { createRepositoryCodeDelivery } from '../../repository-code-deliveries.server'
 import { getRepositoryCodeDeliveryFollowUp } from '../../repository-code-delivery-follow-up.server'
 import { getRepositoryCodeDeliveryEvidence } from '../../repository-code-delivery-overview.server'
@@ -180,8 +180,15 @@ describe('repository manual approval storage', () => {
       incomplete.id,
       incompleteDeployment,
     ])
+    const anchor = await createRepositoryCodeDelivery({ repositoryId, baseSha, headSha: baseSha })
+    const anchorDeployment = await seedDeployment(pool, { ...deployment, commitSha: baseSha })
+    await pool.query('UPDATE deployments SET repository_id = $1, repository_code_delivery_id = $2 WHERE id = $3', [
+      repositoryId,
+      anchor.id,
+      anchorDeployment,
+    ])
 
-    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(2)
+    expect(await readRepositoryFourEyesMetrics()).toEqual({ withoutFourEyes: 2, withResolvedFourEyes: 2 })
     await pool.query("UPDATE application_repositories SET status = 'historical' WHERE id = $1", [originalLink])
     await seedRepository(pool, {
       githubRepoId: '12346',
@@ -195,11 +202,11 @@ describe('repository manual approval storage', () => {
       githubRepo: 'rask-elv',
       monitoredAppId,
     })
-    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(2)
+    expect(await readRepositoryFourEyesMetrics()).toEqual({ withoutFourEyes: 2, withResolvedFourEyes: 2 })
     const approval = await approve()
-    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(0)
+    expect(await readRepositoryFourEyesMetrics()).toEqual({ withoutFourEyes: 0, withResolvedFourEyes: 2 })
     await revokeRepositoryManualApproval(actor, repositoryId, deliveryId, approval.id, 'Feil grunnlag')
-    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(2)
+    expect(await readRepositoryFourEyesMetrics()).toEqual({ withoutFourEyes: 2, withResolvedFourEyes: 2 })
   })
 
   it('filters follow-up using current eligible approvals and excludes revoked and changed identities', async () => {

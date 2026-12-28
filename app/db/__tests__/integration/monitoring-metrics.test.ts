@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { closePool, getPool } from '../../connection.server'
-import { readMonitoringMetrics, readRepositoryDeploymentsWithoutFourEyes } from '../../monitoring-metrics.server'
+import { readMonitoringMetrics, readRepositoryFourEyesMetrics } from '../../monitoring-metrics.server'
 import { REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION } from '../../repository-code-delivery-assessment-sync.server'
 import {
   seedApp,
@@ -28,9 +28,11 @@ describe('monitoring metrics database snapshot', () => {
       repositorySnapshotsPermanentlyFailed: 0,
       repositoryDeploymentsWithoutCodeDelivery: 0,
       deploymentsWithoutKeyResult: 0,
+      deploymentsInAuditPeriod: 0,
       appDeploymentsWithoutFourEyes: 0,
+      appDeploymentsWithResolvedFourEyes: 0,
     })
-    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(0)
+    expect(await readRepositoryFourEyesMetrics()).toEqual({ withoutFourEyes: 0, withResolvedFourEyes: 0 })
   })
 
   it('counts current downloads and outstanding links without counting a shared delivery twice', async () => {
@@ -95,7 +97,9 @@ describe('monitoring metrics database snapshot', () => {
       repositorySnapshotsPermanentlyFailed: 1,
       repositoryDeploymentsWithoutCodeDelivery: 1,
       deploymentsWithoutKeyResult: 4,
+      deploymentsInAuditPeriod: 4,
       appDeploymentsWithoutFourEyes: 0,
+      appDeploymentsWithResolvedFourEyes: 0,
     })
   })
 
@@ -148,6 +152,7 @@ describe('monitoring metrics database snapshot', () => {
     expect(await readMonitoringMetrics()).toMatchObject({
       registeredDeployments: 6,
       deploymentsWithoutKeyResult: 4,
+      deploymentsInAuditPeriod: 5,
     })
   })
 
@@ -178,8 +183,14 @@ describe('monitoring metrics database snapshot', () => {
       await seedDeployment(pool, { ...deployment, fourEyesStatus })
     }
 
-    expect((await readMonitoringMetrics()).appDeploymentsWithoutFourEyes).toBe(1)
+    expect(await readMonitoringMetrics()).toMatchObject({
+      appDeploymentsWithoutFourEyes: 1,
+      appDeploymentsWithResolvedFourEyes: 2,
+    })
     await pool.query("UPDATE deployments SET four_eyes_status = 'manually_approved' WHERE id = $1", [unapproved])
-    expect((await readMonitoringMetrics()).appDeploymentsWithoutFourEyes).toBe(0)
+    expect(await readMonitoringMetrics()).toMatchObject({
+      appDeploymentsWithoutFourEyes: 0,
+      appDeploymentsWithResolvedFourEyes: 2,
+    })
   })
 })
