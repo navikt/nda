@@ -1,3 +1,4 @@
+import { Octokit } from '@octokit/rest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockListForRef = vi.fn()
@@ -22,7 +23,111 @@ vi.mock('~/lib/logger.server', () => ({
   },
 }))
 
-import { getChecksForCommit } from '~/lib/github/pr/checks.server'
+import { getGitHubClient } from '~/lib/github/client.server'
+import { getChecksForCommit, listAllCheckRunsForRef, listCheckRunsForRef } from '~/lib/github/pr/checks.server'
+
+function githubJsonResponse(url: string | URL, data: unknown, init?: ResponseInit): Response {
+  return Object.defineProperty(Response.json(data, init), 'url', { value: String(url) })
+}
+
+it('uses the normal paginator with all reruns and stops before another page when budget runs out', async () => {
+  const beforePage = vi
+    .fn()
+    .mockImplementationOnce(() => {})
+    .mockImplementationOnce(() => {
+      throw new Error('reserve reached')
+    })
+  mockPaginate.mockImplementationOnce(async (_route, _params, map) => {
+    map({
+      url: 'https://api.github.com/current',
+      headers: { link: '<https://api.github.com/next>; rel="next"' },
+      data: [{ id: 1 }],
+    })
+    throw new Error('unexpected next page')
+  })
+
+  await expect(
+    listCheckRunsForRef(getGitHubClient(), 'navikt', 'nda', 'deployed', { filter: 'all', beforePage }),
+  ).rejects.toThrow('reserve reached')
+  expect(mockPaginate).toHaveBeenCalledWith(
+    mockListForRef,
+    { owner: 'navikt', repo: 'nda', ref: 'deployed', per_page: 100, filter: 'all' },
+    expect.any(Function),
+  )
+  expect(beforePage).toHaveBeenCalledTimes(2)
+})
+
+it.each([0, 1])('rejects a 409 after %i successful pages instead of returning a snapshot', async (successfulPages) => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+  if (successfulPages === 1) {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { total_count: 2, check_runs: [{ id: 1, status: 'completed' }] },
+        {
+          headers: { link: '<https://api.github.com/repos/navikt/nda/commits/deployed/check-runs?page=2>; rel="next"' },
+        },
+      ),
+    )
+  }
+  fetch.mockResolvedValueOnce(Response.json({ message: 'Conflict' }, { status: 409 }))
+  const client = new Octokit({ request: { fetch } })
+
+  await expect(
+    listCheckRunsForRef(client, 'navikt', 'nda', 'deployed', { filter: 'all', beforePage: () => {} }),
+  ).rejects.toThrow('GitHub checks pagination returned a synthetic page')
+  expect(fetch).toHaveBeenCalledTimes(successfulPages + 1)
+})
+
+it('counts suites with one request and uses the commit endpoint at the suite limit', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ total_count: 1_000, check_suites: [{ id: 1 }] }))
+    .mockImplementationOnce(async (input) =>
+      githubJsonResponse(String(input), { total_count: 1, check_runs: [{ id: 9 }] }),
+    )
+  const client = new Octokit({ request: { fetch } })
+
+  const { checkRuns } = await listAllCheckRunsForRef(client, 'navikt', 'nda', 'deployed', () => {})
+
+  expect(checkRuns).toEqual([{ id: 9 }])
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    'https://api.github.com/repos/navikt/nda/commits/deployed/check-suites?per_page=1',
+    'https://api.github.com/repos/navikt/nda/commits/deployed/check-runs?per_page=100&filter=all',
+  ])
+})
+
+it('paginates suites above the limit and includes runs from the oldest suite', async () => {
+  const suitesPath = '/repos/navikt/nda/commits/deployed/check-suites'
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname === suitesPath) {
+      const pageSize = Number(url.searchParams.get('per_page'))
+      const offset = (Number(url.searchParams.get('page') ?? 1) - 1) * pageSize
+      const size = Math.min(pageSize, 1_001 - offset)
+      if (pageSize === 1) return Response.json({ total_count: 1_001, check_suites: [{ id: 1 }] })
+      const nextUrl = new URL(url)
+      nextUrl.searchParams.set('page', String(offset / pageSize + 2))
+      return githubJsonResponse(
+        url,
+        { total_count: 1_001, check_suites: Array.from({ length: size }, (_, index) => ({ id: offset + index + 1 })) },
+        { headers: offset + size < 1_001 ? { link: `<${nextUrl}>; rel="next"` } : {} },
+      )
+    }
+    if (url.pathname.includes('/check-suites/') && url.searchParams.get('filter') === 'all') {
+      const check_runs = url.pathname.endsWith('/1001/check-runs') ? [{ id: 9 }] : []
+      return githubJsonResponse(url, { total_count: check_runs.length, check_runs })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const client = new Octokit({ request: { fetch } })
+  const beforePage = vi.fn()
+
+  const { checkRuns } = await listAllCheckRunsForRef(client, 'navikt', 'nda', 'deployed', beforePage)
+
+  expect(checkRuns).toEqual([{ id: 9 }])
+  expect(fetch).toHaveBeenCalledTimes(1 + 11 + 1_001)
+  expect(beforePage).toHaveBeenCalledTimes(fetch.mock.calls.length)
+})
 
 describe('getChecksForCommit', () => {
   beforeEach(() => {

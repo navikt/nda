@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg'
 import { pool } from '~/db/connection.server'
 import { computeChecksPassed, mapRawCheckRunToCheckRun, type RawCheckRun } from '~/lib/github/checks-snapshot'
 import type { CheckRun } from '~/lib/github/pr/checks.server'
@@ -14,11 +15,13 @@ export async function saveChecksRawSnapshot(
   rawCheckRuns: RawCheckRun[],
   apiVersion: ApiVersionMetadata,
   observedAt: Date,
+  options?: { deploymentArchive: true; client: PoolClient },
 ): Promise<number> {
-  const result = await pool.query(
+  const db = options?.client ?? pool
+  const result = await db.query(
     `INSERT INTO github_checks_raw_snapshots
-       (github_repo_id, owner, repo, sha, check_suite_id, is_definitive, api_version, api_deprecated_at, api_sunset_at, fetched_at, data)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       (github_repo_id, owner, repo, sha, check_suite_id, is_definitive, api_version, api_deprecated_at, api_sunset_at, fetched_at, data, deployment_archive)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      RETURNING id`,
     [
       githubRepoId,
@@ -32,6 +35,7 @@ export async function saveChecksRawSnapshot(
       apiVersion.apiSunsetAt,
       observedAt,
       JSON.stringify(rawCheckRuns),
+      options?.deploymentArchive ?? false,
     ],
   )
   return result.rows[0].id
@@ -48,11 +52,13 @@ export async function getLatestDefinitiveChecksRawSnapshot(
             api_version, api_deprecated_at, api_sunset_at, fetched_at, data
      FROM github_checks_raw_snapshots
      WHERE owner = $1 AND repo = $2 AND sha = $3
+       AND NOT deployment_archive
        AND check_suite_id IS NOT DISTINCT FROM $4
        AND github_repo_id = (
          SELECT github_repo_id
          FROM github_checks_raw_snapshots
          WHERE owner = $1 AND repo = $2 AND sha = $3
+           AND NOT deployment_archive
            AND check_suite_id IS NOT DISTINCT FROM $4
          ORDER BY fetched_at DESC
          LIMIT 1

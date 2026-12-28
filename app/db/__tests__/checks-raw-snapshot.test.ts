@@ -69,6 +69,7 @@ describe('saveChecksRawSnapshot', () => {
       apiVersion.apiSunsetAt,
       observedAt,
       JSON.stringify([rawCheckRun]),
+      false,
     ])
   })
 })
