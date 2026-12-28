@@ -1,4 +1,5 @@
 import { logger } from './lib/logger.server'
+import { startMonitoringMetrics } from './lib/monitoring-metrics.server'
 import { startReminderScheduler } from './lib/reminder-scheduler.server'
 import { registerShutdownHandlers } from './lib/shutdown.server'
 import { isSlackConfigured, startSlackConnection } from './lib/slack/client.server'
@@ -16,6 +17,7 @@ export function initializeServer(): void {
 
   if (enablePeriodicSync) {
     logger.info('🚀 Initializing server-side services...')
+    startMonitoringMetrics()
     startPeriodicSync()
   } else {
     logger.info('⏸️ Periodic sync disabled (set ENABLE_PERIODIC_SYNC=true to enable)')
