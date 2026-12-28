@@ -13,14 +13,13 @@ import {
   markRepositoryCodeDeliveryAssessmentStackParentsCompleted,
 } from '~/db/repository-code-delivery-assessment-sync.server'
 import {
-  GITHUB_RATE_LIMIT_SAFETY_BUFFER,
   getCommitAncestryStatus,
   getCommitsBetween,
-  getGitHubRateLimitRemaining,
   getPullRequestForCommit,
   getPullRequestsForHeadBranch,
 } from '~/lib/github'
 import { ensurePrReviewSnapshots } from '~/lib/verification/fetch-data/pr-data.server'
+import { assertGitHubRateLimitBudget } from './rate-limit.server'
 
 interface DeliveryAssessmentContext {
   repositoryId: number
@@ -94,20 +93,6 @@ function parsePullRequestBranchEvidence(
     headSha: headData.sha,
     mergedAt: pullRequest.merged_at,
     mergeCommitSha: pullRequest.merge_commit_sha,
-  }
-}
-
-export class GitHubRateLimitSafetyBufferReachedError extends Error {
-  constructor(remaining: number) {
-    super(`GitHub rate limit safety buffer reached (${remaining} remaining)`)
-    this.name = 'GitHubRateLimitSafetyBufferReachedError'
-  }
-}
-
-function assertGitHubRateLimitBudget(): void {
-  const remaining = getGitHubRateLimitRemaining()
-  if (remaining !== null && remaining < GITHUB_RATE_LIMIT_SAFETY_BUFFER) {
-    throw new GitHubRateLimitSafetyBufferReachedError(remaining)
   }
 }
 

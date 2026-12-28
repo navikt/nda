@@ -36,7 +36,6 @@ vi.mock('~/db/github-data.server', () => ({
   saveCompareRawSnapshot: (...args: unknown[]) => saveCompareRawSnapshot(...args),
 }))
 vi.mock('~/lib/github', () => ({
-  GITHUB_RATE_LIMIT_SAFETY_BUFFER: 200,
   getCommitAncestryStatus: (...args: unknown[]) => getCommitAncestryStatus(...args),
   getCommitsBetween: (...args: unknown[]) => getCommitsBetween(...args),
   getGitHubRateLimitRemaining: () => getGitHubRateLimitRemaining(),
@@ -176,14 +175,24 @@ describe('ingestRepositoryDeliveryAssessmentSnapshots', () => {
     getLatestCommitAssociatedPrsRawSnapshot
       .mockResolvedValueOnce({ id: 10, githubRepoId: 900, paginationComplete: true, data: [] })
       .mockResolvedValueOnce({ id: 11, githubRepoId: 900, paginationComplete: true, data: [] })
-    getGitHubRateLimitRemaining.mockReturnValue(200)
+    getGitHubRateLimitRemaining.mockReturnValue(5_001)
     getPullRequestForCommit.mockImplementation(async () => {
-      getGitHubRateLimitRemaining.mockReturnValue(199)
+      getGitHubRateLimitRemaining.mockReturnValue(5_000)
     })
 
     await ingestRepositoryDeliveryAssessmentSnapshots(7)
 
     expect(markRepositoryCodeDeliveryAssessmentAssociationCompleted).toHaveBeenCalledWith(7, 'c'.repeat(40), 11)
+  })
+
+  it('does not fetch comparison data at the repository reserve', async () => {
+    getDerivedCompareDataFromRawSnapshot.mockResolvedValue(null)
+    getGitHubRateLimitRemaining.mockReturnValue(5_000)
+
+    await expect(ingestRepositoryDeliveryAssessmentSnapshots(7)).rejects.toThrow(
+      'GitHub rate limit safety buffer reached (5000 remaining)',
+    )
+    expect(getCommitsBetween).not.toHaveBeenCalled()
   })
 
   it('resumes from completed association and PR evidence after a rate-limit retry', async () => {

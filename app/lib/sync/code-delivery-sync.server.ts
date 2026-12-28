@@ -11,13 +11,15 @@ import {
   getDeploymentIdsAwaitingCodeDelivery,
 } from '~/db/repository-code-delivery-establishment.server'
 import { backfillWorkflowRunRepositoryIdsForCodeDeliveries } from '~/db/workflow-run-repository-backfill-coverage.server'
-import { GITHUB_RATE_LIMIT_SAFETY_BUFFER, getGitHubRateLimitRemaining } from '~/lib/github'
+import { getGitHubRateLimitRemaining } from '~/lib/github'
 import { logger } from '~/lib/logger.server'
-import {
-  GitHubRateLimitSafetyBufferReachedError,
-  ingestRepositoryDeliveryAssessmentSnapshots,
-} from '~/lib/repository-code-delivery/assessment-snapshots.server'
+import { ingestRepositoryDeliveryAssessmentSnapshots } from '~/lib/repository-code-delivery/assessment-snapshots.server'
 import { evaluateEstablishmentGrounds } from '~/lib/repository-code-delivery/grounds.server'
+import {
+  assertGitHubRateLimitBudget,
+  GitHubRateLimitSafetyBufferReachedError,
+  isRepositoryCodeDeliveryRateLimitLow,
+} from '~/lib/repository-code-delivery/rate-limit.server'
 
 export const CODE_DELIVERY_SYNC_LIMIT = 100
 export const CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT = 10
@@ -30,15 +32,11 @@ export interface CodeDeliveryAssessmentSyncResult {
   rateLimited: boolean
 }
 
-function isGitHubRateLimitLow(remaining: number | null): boolean {
-  return remaining !== null && remaining < GITHUB_RATE_LIMIT_SAFETY_BUFFER
-}
-
 export async function syncRepositoryCodeDeliveries(
   limit: number = CODE_DELIVERY_SYNC_LIMIT,
 ): Promise<Record<EstablishmentOutcome['outcome'] | 'failed', number>> {
   const counts = { skipped: 0, unresolved: 0, stale_grounds: 0, already_linked: 0, linked: 0, created: 0, failed: 0 }
-  if (isGitHubRateLimitLow(getGitHubRateLimitRemaining())) {
+  if (isRepositoryCodeDeliveryRateLimitLow(getGitHubRateLimitRemaining())) {
     logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer')
     return counts
   }
@@ -50,11 +48,8 @@ export async function syncRepositoryCodeDeliveries(
   const deploymentIds = await getDeploymentIdsAwaitingCodeDelivery(limit)
 
   for (const deploymentId of deploymentIds) {
-    if (isGitHubRateLimitLow(getGitHubRateLimitRemaining())) {
-      logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer')
-      break
-    }
     try {
+      assertGitHubRateLimitBudget()
       const grounds = await evaluateEstablishmentGrounds(deploymentId)
       if (!grounds) {
         counts.skipped++
@@ -63,6 +58,12 @@ export async function syncRepositoryCodeDeliveries(
       const result = await establishCodeDeliveryForDeployment(deploymentId, grounds)
       counts[result.outcome]++
     } catch (error) {
+      if (error instanceof GitHubRateLimitSafetyBufferReachedError) {
+        logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer', {
+          reason: error.message,
+        })
+        break
+      }
       counts.failed++
       logger.warn(`⚠️ Code delivery establishment failed for deployment ${deploymentId}`, {
         error: error instanceof Error ? error.message : String(error),
@@ -87,7 +88,7 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
     rateLimited: false,
   }
   const remaining = getGitHubRateLimitRemaining()
-  if (isGitHubRateLimitLow(remaining)) {
+  if (isRepositoryCodeDeliveryRateLimitLow(remaining)) {
     result.rateLimited = true
     logger.info('📚 Repository code delivery assessment snapshot sync skipped at GitHub rate limit safety buffer', {
       remaining,
@@ -109,7 +110,10 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const currentRateLimit = getGitHubRateLimitRemaining()
-      if (error instanceof GitHubRateLimitSafetyBufferReachedError || isGitHubRateLimitLow(currentRateLimit)) {
+      if (
+        error instanceof GitHubRateLimitSafetyBufferReachedError ||
+        isRepositoryCodeDeliveryRateLimitLow(currentRateLimit)
+      ) {
         const reason =
           error instanceof GitHubRateLimitSafetyBufferReachedError
             ? message

@@ -33,21 +33,15 @@ vi.mock('~/db/repository-code-delivery-assessment-sync.server', () => ({
     markRepositoryCodeDeliveryAssessmentSyncFailed(...args),
 }))
 vi.mock('~/lib/github', () => ({
-  GITHUB_RATE_LIMIT_SAFETY_BUFFER: 200,
   getGitHubRateLimitRemaining: () => getGitHubRateLimitRemaining(),
 }))
 vi.mock('~/lib/repository-code-delivery/assessment-snapshots.server', () => ({
-  GitHubRateLimitSafetyBufferReachedError: class extends Error {
-    constructor(remaining: number) {
-      super(`GitHub rate limit safety buffer reached (${remaining} remaining)`)
-    }
-  },
   ingestRepositoryDeliveryAssessmentSnapshots: (...args: unknown[]) =>
     ingestRepositoryDeliveryAssessmentSnapshots(...args),
 }))
 vi.mock('~/lib/logger.server', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
-import { GitHubRateLimitSafetyBufferReachedError } from '~/lib/repository-code-delivery/assessment-snapshots.server'
+import { GitHubRateLimitSafetyBufferReachedError } from '~/lib/repository-code-delivery/rate-limit.server'
 import {
   CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT,
   CODE_DELIVERY_SYNC_LIMIT,
@@ -94,7 +88,7 @@ describe('syncRepositoryCodeDeliveries', () => {
   })
 
   it('defers registration when the GitHub rate-limit budget is already low', async () => {
-    getGitHubRateLimitRemaining.mockReturnValue(199)
+    getGitHubRateLimitRemaining.mockReturnValue(5_000)
 
     await syncRepositoryCodeDeliveries()
 
@@ -104,9 +98,9 @@ describe('syncRepositoryCodeDeliveries', () => {
 
   it('leaves the rest of the batch queued if the GitHub rate-limit budget runs low', async () => {
     getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([3, 1])
-    getGitHubRateLimitRemaining.mockReturnValue(200)
+    getGitHubRateLimitRemaining.mockReturnValue(5_001)
     evaluateEstablishmentGrounds.mockImplementation(async () => {
-      getGitHubRateLimitRemaining.mockReturnValue(199)
+      getGitHubRateLimitRemaining.mockReturnValue(5_000)
       return GROUNDS
     })
     establishCodeDeliveryForDeployment.mockResolvedValue({ outcome: 'created', deliveryId: 1 })
@@ -114,6 +108,15 @@ describe('syncRepositoryCodeDeliveries', () => {
     expect(await syncRepositoryCodeDeliveries()).toMatchObject({ created: 1, failed: 0 })
     expect(evaluateEstablishmentGrounds).toHaveBeenCalledExactlyOnceWith(3)
     expect(establishCodeDeliveryForDeployment).toHaveBeenCalledExactlyOnceWith(3, GROUNDS)
+  })
+
+  it('leaves the current deployment unmodified if GitHub lookups hit the reserve', async () => {
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([3, 1])
+    evaluateEstablishmentGrounds.mockRejectedValue(new GitHubRateLimitSafetyBufferReachedError(5_000))
+
+    expect(await syncRepositoryCodeDeliveries()).toMatchObject({ created: 0, unresolved: 0, failed: 0 })
+    expect(evaluateEstablishmentGrounds).toHaveBeenCalledExactlyOnceWith(3)
+    expect(establishCodeDeliveryForDeployment).not.toHaveBeenCalled()
   })
 
   it('evaluates grounds and establishes deployments in the given order', async () => {
@@ -162,7 +165,7 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
   })
 
   it('does nothing when the GitHub rate-limit safety buffer is reached', async () => {
-    getGitHubRateLimitRemaining.mockReturnValue(199)
+    getGitHubRateLimitRemaining.mockReturnValue(5_000)
 
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
 
@@ -197,7 +200,7 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
 
   it('defers all claimed deliveries when the rate-limit buffer is reached during ingestion', async () => {
     claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([{ deliveryId: 21 }, { deliveryId: 22 }])
-    ingestRepositoryDeliveryAssessmentSnapshots.mockRejectedValue(new GitHubRateLimitSafetyBufferReachedError(199))
+    ingestRepositoryDeliveryAssessmentSnapshots.mockRejectedValue(new GitHubRateLimitSafetyBufferReachedError(5_000))
 
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
 
@@ -205,12 +208,12 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
     expect(deferRepositoryCodeDeliveryAssessmentSync).toHaveBeenNthCalledWith(
       1,
       21,
-      'GitHub rate limit safety buffer reached (199 remaining)',
+      'GitHub rate limit safety buffer reached (5000 remaining)',
     )
     expect(deferRepositoryCodeDeliveryAssessmentSync).toHaveBeenNthCalledWith(
       2,
       22,
-      'GitHub rate limit safety buffer reached (199 remaining)',
+      'GitHub rate limit safety buffer reached (5000 remaining)',
     )
     expect(markRepositoryCodeDeliveryAssessmentSyncFailed).not.toHaveBeenCalled()
     expect(result).toMatchObject({ rateLimited: true, failed: 0 })

@@ -4,6 +4,7 @@ const getEstablishmentContext = vi.fn()
 const isCommitOnBranch = vi.fn()
 const getCommitAncestryStatus = vi.fn()
 const getRepositoryId = vi.fn()
+const getGitHubRateLimitRemaining = vi.fn()
 
 vi.mock('~/db/repository-code-delivery-establishment.server', () => ({
   getEstablishmentContext: (...args: unknown[]) => getEstablishmentContext(...args),
@@ -12,6 +13,7 @@ vi.mock('~/lib/github', () => ({
   isCommitOnBranch: (...args: unknown[]) => isCommitOnBranch(...args),
   getCommitAncestryStatus: (...args: unknown[]) => getCommitAncestryStatus(...args),
   getRepositoryId: (...args: unknown[]) => getRepositoryId(...args),
+  getGitHubRateLimitRemaining: () => getGitHubRateLimitRemaining(),
 }))
 
 import { decideEstablishmentGrounds } from '../repository-code-delivery/grounds'
@@ -128,6 +130,16 @@ describe('evaluateEstablishmentGrounds', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     getRepositoryId.mockResolvedValue(77)
+    getGitHubRateLimitRemaining.mockReturnValue(null)
+  })
+
+  it('stops before the next GitHub request when matching the repository uses the last call above the reserve', async () => {
+    getEstablishmentContext.mockResolvedValue(context)
+    getGitHubRateLimitRemaining.mockReturnValueOnce(5_001).mockReturnValue(5_000)
+
+    await expect(evaluateEstablishmentGrounds(1)).rejects.toThrow('GitHub rate limit safety buffer reached')
+    expect(getRepositoryId).toHaveBeenCalledOnce()
+    expect(isCommitOnBranch).not.toHaveBeenCalled()
   })
 
   it.each([
