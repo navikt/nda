@@ -307,7 +307,7 @@ sum by (area) (
 
 ### NDA-målinger i Grafana
 
-NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, team, applikasjon eller repository. Tallene leses fra PostgreSQL ved oppstart og deretter omtrent hvert femte minutt.
+NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, team, applikasjon eller repository. Tallene leses fra PostgreSQL ved oppstart og deretter omtrent hvert femte minutt, bortsett fra fireøyemålingen for repositoryvisningen, som oppdateres separat omtrent hver halvtime.
 
 | Måling | Betydning |
 | --- | --- |
@@ -317,7 +317,12 @@ NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, te
 | `nda_repository_snapshots_permanently_failed` | Kodeleveranser som mangler gjeldende data og der nedlastingen har feilet permanent. |
 | `nda_repository_deployments_without_code_delivery` | Deployments med kjent repository-ID, men uten kobling til en kodeleveranse, også når koblingen ikke kan opprettes automatisk. |
 | `nda_deployments_without_key_result` | Deployments fra og med gjeldende revisjonsstartår som mangler en aktiv kobling til et nøkkelresultat. Uten angitt startår telles all historikk. En kobling bare til et mål eller en ekstern lenke teller ikke. |
+| `nda_app_deployments_without_four_eyes` | Deployments der appvisningen har konstatert manglende fireøyegodkjenning. Ventende, eldre (legacy), ikke sporbare og feilede vurderinger er utelatt. |
+| `nda_repository_deployments_without_four_eyes` | Deployments der repositoryvisningen har konstatert at minst én commit mangler godkjenning. Ufullstendige vurderinger og deployments uten leveransekobling er utelatt. Hver deployment telles selv om flere peker på samme kodeleveranse. |
 | `nda_monitoring_snapshot_timestamp_seconds` | Tidspunkt for siste vellykkede oppdatering. Ved feil beholdes forrige verdi og tidsstempel. |
+| `nda_repository_four_eyes_snapshot_timestamp_seconds` | Tidspunkt for siste vellykkede oppdatering av fireøyemålingen for repositoryvisningen. Ved feil beholdes forrige verdi og tidsstempel. |
+
+Begge fireøyemålingene bruker statusen som gjelder nå, også ved godkjenning etter deployment. De teller fra og med revisjonsstartåret, eller hele historikken når startåret ikke er angitt. Appmålingen bruker appens gjeldende repositorykobling, mens repositorymålingen bruker repositoryet som deploymenten tilhører, også etter et repositorybytte. Målingene bygger på ulike vurderinger og skal ikke summeres.
 
 Nedlastingsfremdrift er `100 × fullførte / registrerte`. Vis ingen prosent når antallet registrerte er null. Dette er bare et estimat for kjente kodeleveranser: se også på manglende koblinger. Deployments uten repository-ID inngår ikke i dette koblingstallet.
 

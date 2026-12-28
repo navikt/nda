@@ -6,6 +6,7 @@ import type { UserIdentity } from '~/lib/auth.server'
 import { assessRepositoryDeliveryApproval } from '~/lib/repository-code-delivery/approval-assessment'
 import { action as revocationAction } from '~/routes/repository.$owner.$repo.admin.code-deliveries.$deliveryId.actions.server'
 import { action as approvalAction } from '~/routes/repository.$owner.$repo.approvals.$deliveryId.actions.server'
+import { readRepositoryDeploymentsWithoutFourEyes } from '../../monitoring-metrics.server'
 import { createRepositoryCodeDelivery } from '../../repository-code-deliveries.server'
 import { getRepositoryCodeDeliveryFollowUp } from '../../repository-code-delivery-follow-up.server'
 import { getRepositoryCodeDeliveryEvidence } from '../../repository-code-delivery-overview.server'
@@ -145,6 +146,62 @@ function actionArgs(fields: Record<string, string | string[]>) {
 }
 
 describe('repository manual approval storage', () => {
+  it('counts deployments sharing an unapproved delivery, not incomplete evidence or missing links', async () => {
+    const app = { teamSlug: 'team-fjord', appName: 'app-fjord', environment: 'prod-gcp' }
+    const monitoredAppId = await seedApp(pool, app)
+    const deployment = {
+      ...app,
+      monitoredAppId,
+      createdAt: new Date('2026-10-17T12:00:00Z'),
+      fourEyesStatus: 'approved',
+    }
+    await pool.query('UPDATE repositories SET audit_start_year = 2026 WHERE id = $1', [repositoryId])
+    const originalLink = await seedApplicationRepository(pool, {
+      githubRepoId: '12345',
+      githubOwner: 'navikt',
+      githubRepo: 'glad-fjord',
+      monitoredAppId,
+    })
+    for (const createdAt of [deployment.createdAt, deployment.createdAt, new Date('2025-10-17T12:00:00Z')]) {
+      const id = await seedDeployment(pool, { ...deployment, createdAt, commitSha: headSha })
+      await pool.query('UPDATE deployments SET repository_id = $1, repository_code_delivery_id = $2 WHERE id = $3', [
+        repositoryId,
+        deliveryId,
+        id,
+      ])
+    }
+    const missing = await seedDeployment(pool, { ...deployment, commitSha: headSha })
+    await pool.query('UPDATE deployments SET repository_id = $1 WHERE id = $2', [repositoryId, missing])
+    const incompleteSha = 'd'.repeat(40)
+    const incomplete = await createRepositoryCodeDelivery({ repositoryId, baseSha, headSha: incompleteSha })
+    const incompleteDeployment = await seedDeployment(pool, { ...deployment, commitSha: incompleteSha })
+    await pool.query('UPDATE deployments SET repository_id = $1, repository_code_delivery_id = $2 WHERE id = $3', [
+      repositoryId,
+      incomplete.id,
+      incompleteDeployment,
+    ])
+
+    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(2)
+    await pool.query("UPDATE application_repositories SET status = 'historical' WHERE id = $1", [originalLink])
+    await seedRepository(pool, {
+      githubRepoId: '12346',
+      githubOwner: 'navikt',
+      githubRepoName: 'rask-elv',
+      auditStartYear: 2027,
+    })
+    await seedApplicationRepository(pool, {
+      githubRepoId: '12346',
+      githubOwner: 'navikt',
+      githubRepo: 'rask-elv',
+      monitoredAppId,
+    })
+    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(2)
+    const approval = await approve()
+    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(0)
+    await revokeRepositoryManualApproval(actor, repositoryId, deliveryId, approval.id, 'Feil grunnlag')
+    expect(await readRepositoryDeploymentsWithoutFourEyes()).toBe(2)
+  })
+
   it('filters follow-up using current eligible approvals and excludes revoked and changed identities', async () => {
     const readFollowUp = async () => {
       const client = await pool.connect()
