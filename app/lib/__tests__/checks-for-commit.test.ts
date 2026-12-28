@@ -1,3 +1,4 @@
+import { Octokit } from '@octokit/rest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockListForRef = vi.fn()
@@ -33,7 +34,11 @@ it('uses the normal paginator with all reruns and stops before another page when
       throw new Error('reserve reached')
     })
   mockPaginate.mockImplementationOnce(async (_route, _params, map) => {
-    map({ headers: { link: '<https://api.github.com/next>; rel="next"' }, data: [{ id: 1 }] })
+    map({
+      url: 'https://api.github.com/current',
+      headers: { link: '<https://api.github.com/next>; rel="next"' },
+      data: [{ id: 1 }],
+    })
     throw new Error('unexpected next page')
   })
 
@@ -46,6 +51,27 @@ it('uses the normal paginator with all reruns and stops before another page when
     expect.any(Function),
   )
   expect(beforePage).toHaveBeenCalledTimes(2)
+})
+
+it.each([0, 1])('rejects a 409 after %i successful pages instead of returning a snapshot', async (successfulPages) => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+  if (successfulPages === 1) {
+    fetch.mockResolvedValueOnce(
+      Response.json(
+        { total_count: 2, check_runs: [{ id: 1, status: 'completed' }] },
+        {
+          headers: { link: '<https://api.github.com/repos/navikt/nda/commits/deployed/check-runs?page=2>; rel="next"' },
+        },
+      ),
+    )
+  }
+  fetch.mockResolvedValueOnce(Response.json({ message: 'Conflict' }, { status: 409 }))
+  const client = new Octokit({ request: { fetch } })
+
+  await expect(
+    listCheckRunsForRef(client, 'navikt', 'nda', 'deployed', { filter: 'all', beforePage: () => {} }),
+  ).rejects.toThrow('GitHub check run pagination returned a synthetic page')
+  expect(fetch).toHaveBeenCalledTimes(successfulPages + 1)
 })
 
 describe('getChecksForCommit', () => {

@@ -47,6 +47,9 @@ export async function listCheckRunsForRef(
     client.checks.listForRef,
     { owner, repo, ref, per_page: 100, ...(options && { filter: options.filter }) },
     (page) => {
+      if (options && typeof page.url !== 'string') {
+        throw new Error('GitHub check run pagination returned a synthetic page instead of an HTTP response')
+      }
       apiVersion = trackChecksApiVersion(owner, repo, ref, page.headers, apiVersion)
       if (page.headers.link?.includes('rel="next"')) options?.beforePage()
       return page.data

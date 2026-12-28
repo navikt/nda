@@ -56,6 +56,19 @@ it('links a reusable snapshot without fetching from GitHub or writing another sn
   expect(saveChecksRawSnapshot).not.toHaveBeenCalled()
 })
 
+it('defers a failed check lookup without saving a snapshot or counting an observation', async () => {
+  vi.mocked(getDeploymentsDueForChecksArchive).mockResolvedValue([
+    { id: 1, githubRepoId: '900', sha, reusableSnapshotId: null },
+  ])
+  vi.mocked(listCheckRunsForRef).mockRejectedValue(new Error('Incomplete pagination'))
+
+  await archiveChecksForNewDeployments()
+
+  expect(withTransaction).not.toHaveBeenCalled()
+  expect(saveChecksRawSnapshot).not.toHaveBeenCalled()
+  expect(updateDeploymentsChecksArchive).toHaveBeenCalledExactlyOnceWith([1], '900', sha, null)
+})
+
 it('makes one unscoped exact-SHA request and stores one snapshot for multiple deployments', async () => {
   vi.mocked(getDeploymentsDueForChecksArchive).mockResolvedValue(
     [1, 2].map((id) => ({ id, githubRepoId: '900', sha, reusableSnapshotId: null })),
