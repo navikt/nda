@@ -23,6 +23,7 @@ vi.mock('@opentelemetry/api', () => ({
 
 const counts = {
   monitoredApplications: 3,
+  registeredDeployments: 17,
   repositoryCodeDeliveries: 5,
   repositorySnapshotsCompleted: 2,
   repositorySnapshotsPermanentlyFailed: 0,
@@ -59,6 +60,7 @@ describe('monitoring metrics', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(observeMetrics()).toEqual([
       ['nda_monitored_applications', 3],
+      ['nda_registered_deployments', 17],
       ['nda_repository_code_deliveries', 5],
       ['nda_repository_snapshots_completed', 2],
       ['nda_repository_snapshots_permanently_failed', 0],

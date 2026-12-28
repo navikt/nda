@@ -17,6 +17,7 @@ const APP_MISSING_APPROVAL_STATUSES = NOT_APPROVED_STATUSES.filter(
 
 interface MonitoringMetricsSnapshot {
   monitoredApplications: number
+  registeredDeployments: number
   repositoryCodeDeliveries: number
   repositorySnapshotsCompleted: number
   repositorySnapshotsPermanentlyFailed: number
@@ -31,6 +32,7 @@ export async function readMonitoringMetrics(): Promise<MonitoringMetricsSnapshot
      SELECT
        (SELECT CAST(count(*) AS double precision) FROM monitored_applications WHERE is_active)
          AS "monitoredApplications",
+       (SELECT CAST(count(*) AS double precision) FROM deployments) AS "registeredDeployments",
        CAST(count(*) AS double precision) AS "repositoryCodeDeliveries",
        CAST(count(CASE WHEN sync.completed_at IS NOT NULL AND sync.completed_assessment_version >= $1 THEN 1 END)
          AS double precision) AS "repositorySnapshotsCompleted",

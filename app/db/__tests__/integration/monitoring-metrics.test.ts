@@ -22,6 +22,7 @@ describe('monitoring metrics database snapshot', () => {
   it('returns numeric zeros when there is no monitoring data', async () => {
     expect(await readMonitoringMetrics()).toEqual({
       monitoredApplications: 0,
+      registeredDeployments: 0,
       repositoryCodeDeliveries: 0,
       repositorySnapshotsCompleted: 0,
       repositorySnapshotsPermanentlyFailed: 0,
@@ -88,6 +89,7 @@ describe('monitoring metrics database snapshot', () => {
 
     expect(await readMonitoringMetrics()).toEqual({
       monitoredApplications: 2,
+      registeredDeployments: 4,
       repositoryCodeDeliveries: 5,
       repositorySnapshotsCompleted: 1,
       repositorySnapshotsPermanentlyFailed: 1,
@@ -143,7 +145,10 @@ describe('monitoring metrics database snapshot', () => {
       [linked, inactiveLink, objectiveOnly, externalOnly, keyResults[0].id, objectives[0].id],
     )
 
-    expect((await readMonitoringMetrics()).deploymentsWithoutKeyResult).toBe(4)
+    expect(await readMonitoringMetrics()).toMatchObject({
+      registeredDeployments: 6,
+      deploymentsWithoutKeyResult: 4,
+    })
   })
 
   it('counts only confirmed app-view gaps in the audit period and drops deployments once approved', async () => {
