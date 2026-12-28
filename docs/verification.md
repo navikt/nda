@@ -710,7 +710,7 @@ Nais-synken henter først hele den tilgjengelige historikken og går deretter ov
 
 Forgjengeren finnes kronologisk etter første koblede deployment `(created_at, id)`, med registreringstidspunkt som reserve for leveranser uten deployments. Eldre historikk kan legges til uten å endre intervallene til eksisterende leveranser.
 
-Etter hver periodiske synkronisering kjører `syncRepositoryCodeDeliveries` ([`code-delivery-sync.server.ts`](../app/lib/sync/code-delivery-sync.server.ts)) for opptil 100 deployments uten leveranse, sortert per repository etter opprettelsestidspunkt. Når GitHub-kvoten faller under sikkerhetsbufferen, venter resten til en senere kjøring. Feil logges og stopper ikke synkroniseringen.
+Etter hver periodiske synkronisering kjører `syncRepositoryCodeDeliveries` ([`code-delivery-sync.server.ts`](../app/lib/sync/code-delivery-sync.server.ts)) for opptil 100 deployments uten leveranse, sortert per repository etter opprettelsestidspunkt. Registrering og innhenting av godkjenningsgrunnlag venter til en senere kjøring når sist observerte GitHub REST-kvote er 5 000 gjenværende kall eller mindre. Dette er en egen sikkerhetsbuffer for kodeleveransesynken. Andre jobber beholder sine kvotegrenser. Feil logges og stopper ikke synkroniseringen.
 
 For hvert deployment:
 
