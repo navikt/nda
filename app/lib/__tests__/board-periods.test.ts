@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { formatBoardLabel, getCurrentPeriod, getPeriodsForYear, toDateInputValue } from '../board-periods'
+import {
+  formatBoardLabel,
+  getAvailableBoardPeriods,
+  getCurrentPeriod,
+  getPeriodsForYear,
+  toDateInputValue,
+} from '../board-periods'
 
 describe('formatBoardLabel', () => {
   it('combines team name and period label with " - " separator', () => {
@@ -154,6 +160,21 @@ describe('getPeriodsForYear', () => {
       const nextDayStr = nextDay.toISOString().split('T')[0]
       expect(nextDayStr).toBe(periods[i].start)
     }
+  })
+})
+
+describe('getAvailableBoardPeriods', () => {
+  it.each([
+    { type: 'tertiary', firstEligibleMonth: 8, label: 'T1 2027', end: '2027-04-30' },
+    { type: 'quarterly', firstEligibleMonth: 9, label: 'Q1 2027', end: '2027-03-31' },
+    { type: 'monthly', firstEligibleMonth: 11, label: 'Januar 2027', end: '2027-01-31' },
+  ] as const)('adds only $label when it is the next $type period', ({ type, firstEligibleMonth, label, end }) => {
+    const periodsThisYear = getPeriodsForYear(type, 2026)
+    expect(getAvailableBoardPeriods(type, new Date(2026, firstEligibleMonth, 0))).toEqual(periodsThisYear)
+    expect(getAvailableBoardPeriods(type, new Date(2026, firstEligibleMonth, 1))).toEqual([
+      ...periodsThisYear,
+      { type, label, start: '2027-01-01', end },
+    ])
   })
 })
 
