@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startMonitoringMetrics } from '../monitoring-metrics.server'
 
-const { readMonitoringMetrics, addBatchObservableCallback, warn } = vi.hoisted(() => ({
-  readMonitoringMetrics: vi.fn(),
-  addBatchObservableCallback:
-    vi.fn<(callback: (result: { observe: (name: string, value: number) => void }) => void) => void>(),
-  warn: vi.fn(),
-}))
+const { readMonitoringMetrics, readRepositoryDeploymentsWithoutFourEyes, addBatchObservableCallback, warn } =
+  vi.hoisted(() => ({
+    readMonitoringMetrics: vi.fn(),
+    readRepositoryDeploymentsWithoutFourEyes: vi.fn(),
+    addBatchObservableCallback:
+      vi.fn<(callback: (result: { observe: (name: string, value: number) => void }) => void) => void>(),
+    warn: vi.fn(),
+  }))
 
-vi.mock('~/db/monitoring-metrics.server', () => ({ readMonitoringMetrics }))
+vi.mock('~/db/monitoring-metrics.server', () => ({ readMonitoringMetrics, readRepositoryDeploymentsWithoutFourEyes }))
 vi.mock('../logger.server', () => ({ logger: { warn } }))
 vi.mock('@opentelemetry/api', () => ({
   metrics: {
@@ -26,6 +28,7 @@ const counts = {
   repositorySnapshotsPermanentlyFailed: 0,
   repositoryDeploymentsWithoutCodeDelivery: 7,
   deploymentsWithoutKeyResult: 11,
+  appDeploymentsWithoutFourEyes: 8,
 }
 
 function observeMetrics() {
@@ -39,6 +42,7 @@ describe('monitoring metrics', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     readMonitoringMetrics.mockReset()
+    readRepositoryDeploymentsWithoutFourEyes.mockReset().mockResolvedValue(6)
     addBatchObservableCallback.mockClear()
     warn.mockClear()
   })
@@ -60,7 +64,10 @@ describe('monitoring metrics', () => {
       ['nda_repository_snapshots_permanently_failed', 0],
       ['nda_repository_deployments_without_code_delivery', 7],
       ['nda_deployments_without_key_result', 11],
+      ['nda_app_deployments_without_four_eyes', 8],
       ['nda_monitoring_snapshot_timestamp_seconds', Date.now() / 1000],
+      ['nda_repository_deployments_without_four_eyes', 6],
+      ['nda_repository_four_eyes_snapshot_timestamp_seconds', Date.now() / 1000],
     ])
     expect(readMonitoringMetrics).toHaveBeenCalledTimes(1)
   })
@@ -81,5 +88,26 @@ describe('monitoring metrics', () => {
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
     expect(observeMetrics()).toContainEqual(['nda_repository_snapshots_completed', 4])
     expect(observeMetrics()).toContainEqual(['nda_monitoring_snapshot_timestamp_seconds', Date.now() / 1000])
+  })
+
+  it('keeps the repository count and its own timestamp on failure without stalling app metrics', async () => {
+    readMonitoringMetrics.mockResolvedValue(counts)
+    readRepositoryDeploymentsWithoutFourEyes
+      .mockResolvedValueOnce(6)
+      .mockRejectedValueOnce(new Error('Repository evidence unavailable'))
+      .mockResolvedValueOnce(0)
+    startMonitoringMetrics()
+    await vi.advanceTimersByTimeAsync(0)
+    const firstTimestamp = Date.now() / 1000
+
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
+    expect(warn).toHaveBeenCalledOnce()
+    expect(observeMetrics()).toContainEqual(['nda_repository_deployments_without_four_eyes', 6])
+    expect(observeMetrics()).toContainEqual(['nda_repository_four_eyes_snapshot_timestamp_seconds', firstTimestamp])
+    expect(observeMetrics()).toContainEqual(['nda_monitoring_snapshot_timestamp_seconds', Date.now() / 1000])
+
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
+    expect(observeMetrics()).toContainEqual(['nda_repository_deployments_without_four_eyes', 0])
+    expect(observeMetrics()).toContainEqual(['nda_repository_four_eyes_snapshot_timestamp_seconds', Date.now() / 1000])
   })
 })
