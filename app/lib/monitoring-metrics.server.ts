@@ -25,6 +25,9 @@ export function startMonitoringMetrics(): void {
     'nda_repository_deployments_without_code_delivery',
     { description: 'Deployments assigned to a repository but not linked to a code delivery' },
   )
+  const deploymentsWithoutKeyResult = meter.createObservableGauge('nda_deployments_without_key_result', {
+    description: 'Deployments in the audit period without an active link to a key result',
+  })
   const refreshedTimestamp = meter.createObservableGauge('nda_monitoring_snapshot_timestamp_seconds', {
     description: 'Unix timestamp of the last successful monitoring snapshot',
   })
@@ -40,6 +43,7 @@ export function startMonitoringMetrics(): void {
       result.observe(repositorySnapshotsCompleted, counts.repositorySnapshotsCompleted)
       result.observe(repositorySnapshotsPermanentlyFailed, counts.repositorySnapshotsPermanentlyFailed)
       result.observe(repositoryDeploymentsWithoutCodeDelivery, counts.repositoryDeploymentsWithoutCodeDelivery)
+      result.observe(deploymentsWithoutKeyResult, counts.deploymentsWithoutKeyResult)
       result.observe(refreshedTimestamp, timestamp)
     },
     [
@@ -48,6 +52,7 @@ export function startMonitoringMetrics(): void {
       repositorySnapshotsCompleted,
       repositorySnapshotsPermanentlyFailed,
       repositoryDeploymentsWithoutCodeDelivery,
+      deploymentsWithoutKeyResult,
       refreshedTimestamp,
     ],
   )

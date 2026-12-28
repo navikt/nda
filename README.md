@@ -316,6 +316,7 @@ NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, te
 | `nda_repository_snapshots_completed` | Kodeleveranser med ferdig nedlasting for gjeldende vurderingsversjon. |
 | `nda_repository_snapshots_permanently_failed` | Kodeleveranser som mangler gjeldende data og der nedlastingen har feilet permanent. |
 | `nda_repository_deployments_without_code_delivery` | Deployments med kjent repository-ID, men uten kobling til en kodeleveranse, også når koblingen ikke kan opprettes automatisk. |
+| `nda_deployments_without_key_result` | Deployments fra og med gjeldende revisjonsstartår som mangler en aktiv kobling til et nøkkelresultat. Uten angitt startår telles all historikk. En kobling bare til et mål eller en ekstern lenke teller ikke. |
 | `nda_monitoring_snapshot_timestamp_seconds` | Tidspunkt for siste vellykkede oppdatering. Ved feil beholdes forrige verdi og tidsstempel. |
 
 Nedlastingsfremdrift er `100 × fullførte / registrerte`. Vis ingen prosent når antallet registrerte er null. Dette er bare et estimat for kjente kodeleveranser: se også på manglende koblinger. Deployments uten repository-ID inngår ikke i dette koblingstallet.

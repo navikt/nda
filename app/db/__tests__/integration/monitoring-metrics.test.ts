@@ -2,7 +2,15 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { closePool, getPool } from '../../connection.server'
 import { readMonitoringMetrics } from '../../monitoring-metrics.server'
 import { REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION } from '../../repository-code-delivery-assessment-sync.server'
-import { seedApp, seedDeployment, seedRepository, truncateAllTables } from './helpers'
+import {
+  seedApp,
+  seedApplicationRepository,
+  seedDeployment,
+  seedDevTeam,
+  seedRepository,
+  seedSection,
+  truncateAllTables,
+} from './helpers'
 
 afterEach(async () => {
   await truncateAllTables(getPool())
@@ -18,6 +26,7 @@ describe('monitoring metrics database snapshot', () => {
       repositorySnapshotsCompleted: 0,
       repositorySnapshotsPermanentlyFailed: 0,
       repositoryDeploymentsWithoutCodeDelivery: 0,
+      deploymentsWithoutKeyResult: 0,
     })
   })
 
@@ -81,6 +90,56 @@ describe('monitoring metrics database snapshot', () => {
       repositorySnapshotsCompleted: 1,
       repositorySnapshotsPermanentlyFailed: 1,
       repositoryDeploymentsWithoutCodeDelivery: 1,
+      deploymentsWithoutKeyResult: 4,
     })
+  })
+
+  it('counts deployments within the audit period unless they have an active key-result link', async () => {
+    const pool = getPool()
+    const app = { teamSlug: 'team-a', appName: 'app-a', environment: 'prod-gcp' }
+    const monitoredAppId = await seedApp(pool, app)
+    const repository = { githubRepoId: '123', githubOwner: 'navikt', githubRepoName: 'repo-a' }
+    await seedRepository(pool, { ...repository, auditStartYear: 2026 })
+    await seedApplicationRepository(pool, {
+      githubRepoId: repository.githubRepoId,
+      githubOwner: repository.githubOwner,
+      githubRepo: repository.githubRepoName,
+      monitoredAppId,
+    })
+    const deployment = { ...app, monitoredAppId, createdAt: new Date('2026-01-01T00:00:00Z') }
+    await seedDeployment(pool, { ...deployment, createdAt: new Date('2025-12-31T20:00:00Z') })
+    const linked = await seedDeployment(pool, deployment)
+    const inactiveLink = await seedDeployment(pool, deployment)
+    const objectiveOnly = await seedDeployment(pool, deployment)
+    const externalOnly = await seedDeployment(pool, deployment)
+    await seedDeployment(pool, deployment)
+
+    const sectionId = await seedSection(pool, 'section-a')
+    const devTeamId = await seedDevTeam(pool, 'team-a', undefined, sectionId)
+    const { rows: boards } = await pool.query<{ id: number }>(
+      `INSERT INTO boards (dev_team_id, title, period_type, period_start, period_end, period_label)
+       VALUES ($1, 'Board', 'tertiary', '2026-01-01', '2026-04-30', 'T1 2026') RETURNING id`,
+      [devTeamId],
+    )
+    const { rows: objectives } = await pool.query<{ id: number }>(
+      `INSERT INTO board_objectives (board_id, title, sort_order)
+       VALUES ($1, 'Objective', 0) RETURNING id`,
+      [boards[0].id],
+    )
+    const { rows: keyResults } = await pool.query<{ id: number }>(
+      `INSERT INTO board_key_results (objective_id, title, sort_order)
+       VALUES ($1, 'Key result', 0) RETURNING id`,
+      [objectives[0].id],
+    )
+    await pool.query(
+      `INSERT INTO deployment_goal_links (deployment_id, key_result_id, objective_id, external_url, is_active, link_method)
+       VALUES ($1, $5, NULL, NULL, true, 'manual'),
+              ($2, $5, NULL, NULL, false, 'manual'),
+              ($3, NULL, $6, NULL, true, 'manual'),
+              ($4, NULL, NULL, 'https://example.com', true, 'manual')`,
+      [linked, inactiveLink, objectiveOnly, externalOnly, keyResults[0].id, objectives[0].id],
+    )
+
+    expect((await readMonitoringMetrics()).deploymentsWithoutKeyResult).toBe(4)
   })
 })
