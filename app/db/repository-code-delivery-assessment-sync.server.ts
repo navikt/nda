@@ -1,10 +1,11 @@
 import type { PoolClient } from 'pg'
-import { pool, withTransaction } from '~/db/connection.server'
+import { pool } from '~/db/connection.server'
 
 export const REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION = 1
 
 export interface RepositoryCodeDeliveryAssessmentSyncCandidate {
   deliveryId: number
+  hasPreviousCompletion: boolean
   repositoryId: number
   githubRepoId: number
   githubOwner: string
@@ -50,12 +51,9 @@ export async function enqueueRepositoryCodeDeliveryAssessmentSync(
   )
 }
 
-export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
-  limit: number,
-): Promise<RepositoryCodeDeliveryAssessmentSyncCandidate[]> {
-  return withTransaction(async (client) => {
-    await client.query(
-      `INSERT INTO repository_code_delivery_assessment_sync (delivery_id)
+export async function backfillRepositoryCodeDeliveryAssessmentSyncQueue(): Promise<void> {
+  await pool.query(
+    `INSERT INTO repository_code_delivery_assessment_sync (delivery_id)
        SELECT delivery.id
        FROM repository_code_deliveries delivery
        WHERE NOT EXISTS (
@@ -64,41 +62,79 @@ export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
          WHERE existing.delivery_id = delivery.id
        )
        ON CONFLICT (delivery_id) DO NOTHING`,
-    )
+  )
+}
 
-    const { rows } = await client.query<RepositoryCodeDeliveryAssessmentSyncCandidate>(
-      `WITH candidates AS (
-         SELECT sync.delivery_id
+export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
+  limit: number,
+): Promise<RepositoryCodeDeliveryAssessmentSyncCandidate[]> {
+  const { rows } = await pool.query<RepositoryCodeDeliveryAssessmentSyncCandidate>(
+    `WITH pending AS (
+         SELECT sync.delivery_id, sync.next_attempt_at
          FROM repository_code_delivery_assessment_sync sync
-         WHERE (sync.completed_at IS NULL OR sync.completed_assessment_version < $2)
+         WHERE sync.completed_at IS NULL
            AND sync.next_attempt_at <= now()
            AND (sync.locked_until IS NULL OR sync.locked_until < now())
            AND sync.failed_permanently = false
          ORDER BY sync.next_attempt_at, sync.delivery_id
          LIMIT $1
          FOR UPDATE OF sync SKIP LOCKED
+       ), outdated AS (
+         SELECT candidate.delivery_id, candidate.next_attempt_at
+         FROM generate_series(0, $2::int - 1) AS previous(version)
+         CROSS JOIN LATERAL (
+           SELECT sync.delivery_id, sync.next_attempt_at
+           FROM repository_code_delivery_assessment_sync sync
+           WHERE sync.completed_at IS NOT NULL
+             AND sync.completed_assessment_version = previous.version
+             AND sync.next_attempt_at <= now()
+             AND (sync.locked_until IS NULL OR sync.locked_until < now())
+             AND sync.failed_permanently = false
+           ORDER BY sync.next_attempt_at, sync.delivery_id
+           LIMIT $1
+           FOR UPDATE OF sync SKIP LOCKED
+         ) candidate
+       ), candidates AS (
+         SELECT delivery_id, next_attempt_at FROM pending
+         UNION ALL
+         SELECT delivery_id, next_attempt_at FROM outdated
+         ORDER BY next_attempt_at, delivery_id
+         LIMIT $1
+       ), claimed AS (
+         UPDATE repository_code_delivery_assessment_sync sync
+         SET attempt_count = sync.attempt_count + 1,
+             locked_until = now() + interval '30 minutes',
+             updated_at = now()
+         FROM candidates
+         WHERE sync.delivery_id = candidates.delivery_id
+         RETURNING sync.delivery_id, sync.completed_at, sync.next_attempt_at
        )
-       UPDATE repository_code_delivery_assessment_sync sync
-       SET attempt_count = sync.attempt_count + 1,
-           completed_at = NULL,
-           locked_until = now() + interval '30 minutes',
-           updated_at = now()
-       FROM candidates, repository_code_deliveries delivery, repositories repository
-       WHERE sync.delivery_id = candidates.delivery_id
-         AND delivery.id = sync.delivery_id
-         AND repository.id = delivery.repository_id
-       RETURNING delivery.id AS "deliveryId",
-                 delivery.repository_id AS "repositoryId",
-                 repository.github_repo_id AS "githubRepoId",
-                 repository.github_owner AS "githubOwner",
-                 repository.github_repo_name AS "githubRepoName",
-                 repository.default_branch AS "defaultBranch",
-                 delivery.base_sha AS "baseSha",
-                 delivery.head_sha AS "headSha"`,
-      [limit, REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION],
-    )
-    return rows.map((row) => ({ ...row, githubRepoId: Number(row.githubRepoId) }))
-  })
+       SELECT delivery.id AS "deliveryId",
+              (claimed.completed_at IS NOT NULL) AS "hasPreviousCompletion",
+              delivery.repository_id AS "repositoryId",
+              repository.github_repo_id AS "githubRepoId",
+              repository.github_owner AS "githubOwner",
+              repository.github_repo_name AS "githubRepoName",
+              repository.default_branch AS "defaultBranch",
+              delivery.base_sha AS "baseSha",
+              delivery.head_sha AS "headSha"
+       FROM claimed
+       JOIN repository_code_deliveries delivery ON delivery.id = claimed.delivery_id
+       JOIN repositories repository ON repository.id = delivery.repository_id
+       ORDER BY claimed.next_attempt_at, claimed.delivery_id`,
+    [limit, REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION],
+  )
+  return rows.map((row) => ({ ...row, githubRepoId: Number(row.githubRepoId) }))
+}
+
+export async function markRepositoryCodeDeliveryAssessmentSyncStarted(deliveryId: number): Promise<void> {
+  const { rowCount } = await pool.query(
+    `UPDATE repository_code_delivery_assessment_sync
+     SET completed_at = NULL, updated_at = now()
+     WHERE delivery_id = $1`,
+    [deliveryId],
+  )
+  if (rowCount === 0) throw new Error(`Assessment sync queue row missing for delivery ${deliveryId}`)
 }
 
 export async function getRepositoryCodeDeliveryAssessmentSyncProgress(
@@ -225,4 +261,15 @@ export async function deferRepositoryCodeDeliveryAssessmentSync(deliveryId: numb
     [deliveryId, reason],
   )
   if (rowCount === 0) throw new Error(`Assessment sync queue row missing for delivery ${deliveryId}`)
+}
+
+export async function releaseUnstartedRepositoryCodeDeliveryAssessmentSync(deliveryIds: number[]): Promise<void> {
+  await pool.query(
+    `UPDATE repository_code_delivery_assessment_sync
+     SET attempt_count = GREATEST(attempt_count - 1, 0),
+         locked_until = NULL,
+         updated_at = now()
+     WHERE delivery_id = ANY($1::int[])`,
+    [deliveryIds],
+  )
 }

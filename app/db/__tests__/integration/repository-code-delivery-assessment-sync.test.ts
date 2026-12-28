@@ -1,6 +1,7 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import {
+  backfillRepositoryCodeDeliveryAssessmentSyncQueue,
   claimRepositoryCodeDeliveryAssessmentSyncCandidates,
   deferRepositoryCodeDeliveryAssessmentSync,
   enqueueRepositoryCodeDeliveryAssessmentSync,
@@ -9,7 +10,9 @@ import {
   markRepositoryCodeDeliveryAssessmentStackParentsCompleted,
   markRepositoryCodeDeliveryAssessmentSyncCompleted,
   markRepositoryCodeDeliveryAssessmentSyncFailed,
+  markRepositoryCodeDeliveryAssessmentSyncStarted,
   REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION,
+  releaseUnstartedRepositoryCodeDeliveryAssessmentSync,
 } from '../../repository-code-delivery-assessment-sync.server'
 import { seedRepository, truncateAllTables } from './helpers'
 
@@ -47,6 +50,39 @@ async function createDelivery(): Promise<number> {
 }
 
 describe('repository code delivery assessment sync queue', () => {
+  it('claims pending and outdated deliveries in retry order under one batch limit', async () => {
+    const laterDeliveryId = await createDelivery()
+    const {
+      rows: [repository],
+    } = await pool.query<{ repository_id: number }>(
+      'SELECT repository_id FROM repository_code_deliveries WHERE id = $1',
+      [laterDeliveryId],
+    )
+    const {
+      rows: [pending, outdated],
+    } = await pool.query<{ id: number }>(
+      `INSERT INTO repository_code_deliveries (repository_id, base_sha, head_sha)
+       VALUES ($1, $2, $3), ($1, $2, $4) RETURNING id`,
+      [repository.repository_id, SHA_BASE, '3'.repeat(40), '4'.repeat(40)],
+    )
+    await pool.query(
+      `INSERT INTO repository_code_delivery_assessment_sync
+         (delivery_id, next_attempt_at, completed_at, completed_assessment_version)
+       VALUES ($1, now() - interval '1 hour', NULL, 0),
+              ($2, now() - interval '2 hours', NULL, 0),
+              ($3, now() - interval '3 hours', now() - interval '1 day', $4)`,
+      [laterDeliveryId, pending.id, outdated.id, REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION - 1],
+    )
+
+    expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(2)).toEqual([
+      expect.objectContaining({ deliveryId: outdated.id, hasPreviousCompletion: true }),
+      expect.objectContaining({ deliveryId: pending.id, hasPreviousCompletion: false }),
+    ])
+    expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(2)).toEqual([
+      expect.objectContaining({ deliveryId: laterDeliveryId }),
+    ])
+  })
+
   it('retries with backoff, defers rate-limited work, and stops after the attempt limit', async () => {
     const deliveryId = await createDelivery()
     await enqueueRepositoryCodeDeliveryAssessmentSync(pool, deliveryId)
@@ -131,7 +167,15 @@ describe('repository code delivery assessment sync queue', () => {
        WHERE delivery_id = $1`,
       [deliveryId],
     )
-    expect(reclaimedState.rows[0]).toEqual({ completed_at: null, completed_assessment_version: 0 })
+    expect(reclaimedState.rows[0]).toMatchObject({ completed_at: expect.any(Date), completed_assessment_version: 0 })
+    await markRepositoryCodeDeliveryAssessmentSyncStarted(deliveryId)
+    const startedState = await pool.query<{ completed_at: Date | null; completed_assessment_version: number }>(
+      `SELECT completed_at, completed_assessment_version
+       FROM repository_code_delivery_assessment_sync
+       WHERE delivery_id = $1`,
+      [deliveryId],
+    )
+    expect(startedState.rows[0]).toEqual({ completed_at: null, completed_assessment_version: 0 })
     await markRepositoryCodeDeliveryAssessmentSyncCompleted(deliveryId, REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION)
     const completedState = await pool.query<{
       completed_at: Date | null
@@ -150,6 +194,8 @@ describe('repository code delivery assessment sync queue', () => {
   it('queues deliveries without a legacy tracking start date and keeps progress across rate-limit deferrals', async () => {
     const deliveryId = await createDelivery()
 
+    expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([])
+    await backfillRepositoryCodeDeliveryAssessmentSyncQueue()
     expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([
       expect.objectContaining({ deliveryId }),
     ])
@@ -165,5 +211,43 @@ describe('repository code delivery assessment sync queue', () => {
       completedPullRequestSnapshotIds: {},
       stackParentPullRequestNumbers: { 17: [18, 19] },
     })
+  })
+
+  it('releases an unstarted outdated delivery without changing its previous completion, error or retry time', async () => {
+    const deliveryId = await createDelivery()
+    await enqueueRepositoryCodeDeliveryAssessmentSync(pool, deliveryId)
+    const {
+      rows: [previous],
+    } = await pool.query<{ next_attempt_at: Date; completed_at: Date }>(
+      `UPDATE repository_code_delivery_assessment_sync
+       SET attempt_count = 2, next_attempt_at = now() - interval '1 hour', last_error = 'previous failure',
+           completed_at = now() - interval '1 day', completed_assessment_version = $2
+       WHERE delivery_id = $1
+       RETURNING next_attempt_at, completed_at`,
+      [deliveryId, REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION - 1],
+    )
+
+    expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([
+      expect.objectContaining({ deliveryId }),
+    ])
+    await releaseUnstartedRepositoryCodeDeliveryAssessmentSync([deliveryId])
+
+    const {
+      rows: [released],
+    } = await pool.query(
+      `SELECT attempt_count, next_attempt_at, completed_at, last_error, locked_until
+       FROM repository_code_delivery_assessment_sync WHERE delivery_id = $1`,
+      [deliveryId],
+    )
+    expect(released).toEqual({
+      attempt_count: 2,
+      next_attempt_at: previous.next_attempt_at,
+      completed_at: previous.completed_at,
+      last_error: 'previous failure',
+      locked_until: null,
+    })
+    expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([
+      expect.objectContaining({ deliveryId }),
+    ])
   })
 })

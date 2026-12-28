@@ -1,13 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getDeploymentIdsAwaitingCodeDelivery = vi.fn()
 const establishCodeDeliveryForDeployment = vi.fn()
 const evaluateEstablishmentGrounds = vi.fn()
+const backfillRepositoryCodeDeliveryAssessmentSyncQueue = vi.fn()
 const claimRepositoryCodeDeliveryAssessmentSyncCandidates = vi.fn()
 const deferRepositoryCodeDeliveryAssessmentSync = vi.fn()
+const releaseUnstartedRepositoryCodeDeliveryAssessmentSync = vi.fn()
 const markRepositoryCodeDeliveryAssessmentSyncCompleted = vi.fn()
 const markRepositoryCodeDeliveryAssessmentSyncFailed = vi.fn()
+const markRepositoryCodeDeliveryAssessmentSyncStarted = vi.fn()
 const getGitHubRateLimitRemaining = vi.fn()
+const getGitHubRequestCount = vi.fn()
 const ingestRepositoryDeliveryAssessmentSnapshots = vi.fn()
 const backfillWorkflowRunRepositoryIdsForCodeDeliveries = vi.fn()
 
@@ -23,17 +27,25 @@ vi.mock('~/lib/repository-code-delivery/grounds.server', () => ({
   evaluateEstablishmentGrounds: (...args: unknown[]) => evaluateEstablishmentGrounds(...args),
 }))
 vi.mock('~/db/repository-code-delivery-assessment-sync.server', () => ({
+  backfillRepositoryCodeDeliveryAssessmentSyncQueue: () => backfillRepositoryCodeDeliveryAssessmentSyncQueue(),
   claimRepositoryCodeDeliveryAssessmentSyncCandidates: (...args: unknown[]) =>
     claimRepositoryCodeDeliveryAssessmentSyncCandidates(...args),
   deferRepositoryCodeDeliveryAssessmentSync: (...args: unknown[]) => deferRepositoryCodeDeliveryAssessmentSync(...args),
+  releaseUnstartedRepositoryCodeDeliveryAssessmentSync: (...args: unknown[]) =>
+    releaseUnstartedRepositoryCodeDeliveryAssessmentSync(...args),
   markRepositoryCodeDeliveryAssessmentSyncCompleted: (...args: unknown[]) =>
     markRepositoryCodeDeliveryAssessmentSyncCompleted(...args),
   REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION: 1,
   markRepositoryCodeDeliveryAssessmentSyncFailed: (...args: unknown[]) =>
     markRepositoryCodeDeliveryAssessmentSyncFailed(...args),
+  markRepositoryCodeDeliveryAssessmentSyncStarted: (...args: unknown[]) =>
+    markRepositoryCodeDeliveryAssessmentSyncStarted(...args),
 }))
 vi.mock('~/lib/github', () => ({
   getGitHubRateLimitRemaining: () => getGitHubRateLimitRemaining(),
+}))
+vi.mock('~/lib/github/client.server', () => ({
+  getGitHubRequestCount: () => getGitHubRequestCount(),
 }))
 vi.mock('~/lib/repository-code-delivery/assessment-snapshots.server', () => ({
   ingestRepositoryDeliveryAssessmentSnapshots: (...args: unknown[]) =>
@@ -162,6 +174,12 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     getGitHubRateLimitRemaining.mockReturnValue(null)
+    getGitHubRequestCount.mockReturnValue(0)
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([])
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('does nothing when the GitHub rate-limit safety buffer is reached', async () => {
@@ -170,25 +188,71 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
 
     expect(result).toMatchObject({ rateLimited: true, processed: 0 })
+    expect(backfillRepositoryCodeDeliveryAssessmentSyncQueue).not.toHaveBeenCalled()
     expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates).not.toHaveBeenCalled()
   })
 
-  it('ingests and completes claimed deliveries', async () => {
-    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([{ deliveryId: 17 }])
-    ingestRepositoryDeliveryAssessmentSnapshots.mockResolvedValue(undefined)
+  it('processes successive batches in order until no more deliveries are ready', async () => {
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates
+      .mockResolvedValueOnce([{ deliveryId: 17 }, { deliveryId: 18 }])
+      .mockResolvedValueOnce([{ deliveryId: 19 }])
+    ingestRepositoryDeliveryAssessmentSnapshots.mockImplementation(async (deliveryId) => {
+      if (deliveryId > 17) {
+        expect(markRepositoryCodeDeliveryAssessmentSyncCompleted).toHaveBeenLastCalledWith(deliveryId - 1, 1)
+      }
+    })
+    const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
+
+    expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates.mock.calls).toEqual(
+      Array.from({ length: 3 }, () => [CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT]),
+    )
+    expect(backfillRepositoryCodeDeliveryAssessmentSyncQueue).toHaveBeenCalledTimes(1)
+    expect(backfillRepositoryCodeDeliveryAssessmentSyncQueue).toHaveBeenCalledBefore(
+      claimRepositoryCodeDeliveryAssessmentSyncCandidates,
+    )
+    expect(ingestRepositoryDeliveryAssessmentSnapshots.mock.calls).toEqual([[17], [18], [19]])
+    expect(result).toMatchObject({ processed: 3, completed: 3, failed: 0 })
+  })
+
+  it('releases only unstarted deliveries without scheduling retries when the time budget expires', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([
+      { deliveryId: 17, hasPreviousCompletion: true },
+      { deliveryId: 18, hasPreviousCompletion: true },
+      { deliveryId: 19 },
+    ])
+    ingestRepositoryDeliveryAssessmentSnapshots.mockImplementation(async () => vi.advanceTimersByTime(60_000))
 
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
 
-    expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates).toHaveBeenCalledWith(
-      CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT,
+    expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates).toHaveBeenCalledTimes(1)
+    expect(ingestRepositoryDeliveryAssessmentSnapshots).toHaveBeenCalledExactlyOnceWith(17)
+    expect(markRepositoryCodeDeliveryAssessmentSyncStarted).toHaveBeenCalledExactlyOnceWith(17)
+    expect(markRepositoryCodeDeliveryAssessmentSyncStarted).toHaveBeenCalledBefore(
+      ingestRepositoryDeliveryAssessmentSnapshots,
     )
-    expect(ingestRepositoryDeliveryAssessmentSnapshots).toHaveBeenCalledWith(17)
-    expect(markRepositoryCodeDeliveryAssessmentSyncCompleted).toHaveBeenCalledWith(17, 1)
-    expect(result).toMatchObject({ processed: 1, completed: 1, failed: 0 })
+    expect(releaseUnstartedRepositoryCodeDeliveryAssessmentSync).toHaveBeenCalledExactlyOnceWith([18, 19])
+    expect(deferRepositoryCodeDeliveryAssessmentSync).not.toHaveBeenCalled()
+    expect(markRepositoryCodeDeliveryAssessmentSyncFailed).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ processed: 1, completed: 1, failed: 0, rateLimited: false })
+  })
+
+  it('does not claim another batch after reaching the GitHub request budget', async () => {
+    getGitHubRequestCount.mockReturnValue(1000)
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([{ deliveryId: 17 }])
+    ingestRepositoryDeliveryAssessmentSnapshots.mockImplementation(async () => {
+      getGitHubRequestCount.mockReturnValue(1200)
+    })
+
+    const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
+
+    expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates).toHaveBeenCalledTimes(1)
+    expect(deferRepositoryCodeDeliveryAssessmentSync).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ processed: 1, completed: 1, rateLimited: false })
   })
 
   it('schedules a retry when snapshot ingestion fails', async () => {
-    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([{ deliveryId: 18 }])
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([{ deliveryId: 18 }])
     ingestRepositoryDeliveryAssessmentSnapshots.mockRejectedValue(new Error('GitHub unavailable'))
 
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
@@ -199,7 +263,7 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
   })
 
   it('defers all claimed deliveries when the rate-limit buffer is reached during ingestion', async () => {
-    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([{ deliveryId: 21 }, { deliveryId: 22 }])
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([{ deliveryId: 21 }, { deliveryId: 22 }])
     ingestRepositoryDeliveryAssessmentSnapshots.mockRejectedValue(new GitHubRateLimitSafetyBufferReachedError(5_000))
 
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
@@ -216,13 +280,41 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
       'GitHub rate limit safety buffer reached (5000 remaining)',
     )
     expect(markRepositoryCodeDeliveryAssessmentSyncFailed).not.toHaveBeenCalled()
+    expect(releaseUnstartedRepositoryCodeDeliveryAssessmentSync).not.toHaveBeenCalled()
+    expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates).toHaveBeenCalledTimes(1)
     expect(result).toMatchObject({ rateLimited: true, failed: 0 })
   })
 
+  it('defers only unstarted deliveries when a completed delivery reaches the rate-limit buffer', async () => {
+    getGitHubRateLimitRemaining.mockReturnValue(5_001)
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([
+      { deliveryId: 21 },
+      { deliveryId: 22 },
+      { deliveryId: 23 },
+    ])
+    ingestRepositoryDeliveryAssessmentSnapshots.mockImplementation(async () => {
+      getGitHubRateLimitRemaining.mockReturnValue(5_000)
+    })
+
+    const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
+
+    expect(ingestRepositoryDeliveryAssessmentSnapshots).toHaveBeenCalledExactlyOnceWith(21)
+    expect(markRepositoryCodeDeliveryAssessmentSyncCompleted).toHaveBeenCalledExactlyOnceWith(21, 1)
+    expect(deferRepositoryCodeDeliveryAssessmentSync.mock.calls).toEqual([
+      [22, 'GitHub rate limit safety buffer reached (5000 remaining)'],
+      [23, 'GitHub rate limit safety buffer reached (5000 remaining)'],
+    ])
+    expect(releaseUnstartedRepositoryCodeDeliveryAssessmentSync).not.toHaveBeenCalled()
+    expect(claimRepositoryCodeDeliveryAssessmentSyncCandidates).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ processed: 1, completed: 1, rateLimited: true, failed: 0 })
+  })
+
   it('defers claimed deliveries when a GitHub helper swallows a rate-limit error', async () => {
-    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([{ deliveryId: 24 }, { deliveryId: 25 }])
-    ingestRepositoryDeliveryAssessmentSnapshots.mockRejectedValue(new Error('GitHub compare data is unavailable'))
-    getGitHubRateLimitRemaining.mockReturnValueOnce(null).mockReturnValue(0)
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([{ deliveryId: 24 }, { deliveryId: 25 }])
+    ingestRepositoryDeliveryAssessmentSnapshots.mockImplementation(async () => {
+      getGitHubRateLimitRemaining.mockReturnValue(0)
+      throw new Error('GitHub compare data is unavailable')
+    })
 
     const result = await syncRepositoryCodeDeliveryAssessmentSnapshots()
 
@@ -240,7 +332,7 @@ describe('syncRepositoryCodeDeliveryAssessmentSnapshots', () => {
   })
 
   it('reports permanent failures separately from retryable failures', async () => {
-    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValue([{ deliveryId: 23 }])
+    claimRepositoryCodeDeliveryAssessmentSyncCandidates.mockResolvedValueOnce([{ deliveryId: 23 }])
     ingestRepositoryDeliveryAssessmentSnapshots.mockRejectedValue(new Error('not found'))
     markRepositoryCodeDeliveryAssessmentSyncFailed.mockResolvedValue(true)
 

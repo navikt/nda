@@ -150,6 +150,28 @@ describe('repository code delivery overview', () => {
     })
   })
 
+  it('shows the next retry for a deferred outdated assessment without losing its completion time', async () => {
+    const repositoryId = await createRepository('1014')
+    const delivery = await createRepositoryCodeDelivery({ repositoryId, baseSha: SHA_1, headSha: SHA_2 })
+    await pool.query(
+      `INSERT INTO repository_code_delivery_assessment_sync
+           (delivery_id, attempt_count, locked_until, completed_at, completed_assessment_version)
+         VALUES ($1, 1, now() + interval '30 minutes', now() - interval '1 day', 0)`,
+      [delivery.id],
+    )
+
+    await deferRepositoryCodeDeliveryAssessmentSync(delivery.id, 'GitHub rate limit')
+
+    expect(await getRepositoryCodeDeliveryEvidence(repositoryId, delivery.id)).toMatchObject({
+      assessment_sync: {
+        status: 'retry_wait',
+        last_error: 'GitHub rate limit',
+        completed_at: expect.any(String),
+        next_attempt_at: expect.any(String),
+      },
+    })
+  })
+
   it('returns linked deployments with their exact stored review evidence and comparison range', async () => {
     const repositoryId = await createRepository('1015')
     const otherRepositoryId = await createRepository('1016')

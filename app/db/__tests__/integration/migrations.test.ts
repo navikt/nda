@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -16,14 +16,60 @@ afterAll(async () => {
 describe('Database migrations', () => {
   it('should have applied all migration files', async () => {
     const migrationsDir = join(process.cwd(), 'app/db/migrations')
-    const migrationFiles = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql'))
+    const migrationFiles = readdirSync(migrationsDir).filter((f) => /\.(sql|js)$/.test(f))
 
     const { rows } = await pool.query<{ name: string }>('SELECT name FROM pgmigrations ORDER BY run_on')
     const appliedNames = rows.map((r) => r.name)
 
     for (const file of migrationFiles) {
-      const name = file.replace('.sql', '')
+      const name = basename(file, extname(file))
       expect(appliedNames).toContain(name)
+    }
+  })
+
+  it('rebuilds an invalid index left by a failed concurrent build', async () => {
+    const { runner } = await import('node-pg-migrate')
+    const schema = 'assessment_index_retry'
+    const index = 'repository_code_delivery_assessment_sync_outdated_idx'
+    const table = `${schema}.repository_code_delivery_assessment_sync`
+    const indexIsValid = async () => {
+      const { rows } = await pool.query<{ indisvalid: boolean }>(
+        'SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)',
+        [`${schema}.${index}`],
+      )
+      return rows[0]?.indisvalid
+    }
+
+    await pool.query(`CREATE SCHEMA ${schema}`)
+    try {
+      await pool.query(`
+        CREATE TABLE ${table} (
+          delivery_id integer,
+          completed_assessment_version integer,
+          next_attempt_at timestamptz,
+          completed_at timestamptz,
+          failed_permanently boolean
+        );
+        INSERT INTO ${table} (delivery_id) VALUES (1), (1);
+      `)
+      await expect(
+        pool.query(`CREATE UNIQUE INDEX CONCURRENTLY ${index} ON ${table} (delivery_id)`),
+      ).rejects.toMatchObject({ code: '23505' })
+      expect(await indexIsValid()).toBe(false)
+
+      await runner({
+        databaseUrl: process.env.DATABASE_URL ?? '',
+        dir: join(process.cwd(), 'app/db/migrations/1793808007000_index_outdated_repository_assessment_sync.js'),
+        useGlob: true,
+        direction: 'up',
+        migrationsTable: 'pgmigrations',
+        schema,
+        singleTransaction: true,
+        log: () => {},
+      })
+      expect(await indexIsValid()).toBe(true)
+    } finally {
+      await pool.query(`DROP SCHEMA ${schema} CASCADE`)
     }
   })
 

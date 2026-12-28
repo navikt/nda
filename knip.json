@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/knip@latest/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["server.ts", "scripts/*.ts", ".storybook/vite.config.ts"]
+      "entry": ["server.ts", "scripts/*.ts", ".storybook/vite.config.ts", "app/db/migrations/*.js"]
     },
     "landing": {
       "entry": ["src/pages/**/*.{astro,js,ts}"],

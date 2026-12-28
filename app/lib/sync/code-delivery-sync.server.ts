@@ -1,9 +1,12 @@
 import {
+  backfillRepositoryCodeDeliveryAssessmentSyncQueue,
   claimRepositoryCodeDeliveryAssessmentSyncCandidates,
   deferRepositoryCodeDeliveryAssessmentSync,
   markRepositoryCodeDeliveryAssessmentSyncCompleted,
   markRepositoryCodeDeliveryAssessmentSyncFailed,
+  markRepositoryCodeDeliveryAssessmentSyncStarted,
   REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION,
+  releaseUnstartedRepositoryCodeDeliveryAssessmentSync,
 } from '~/db/repository-code-delivery-assessment-sync.server'
 import {
   type EstablishmentOutcome,
@@ -12,6 +15,7 @@ import {
 } from '~/db/repository-code-delivery-establishment.server'
 import { backfillWorkflowRunRepositoryIdsForCodeDeliveries } from '~/db/workflow-run-repository-backfill-coverage.server'
 import { getGitHubRateLimitRemaining } from '~/lib/github'
+import { getGitHubRequestCount } from '~/lib/github/client.server'
 import { logger } from '~/lib/logger.server'
 import { ingestRepositoryDeliveryAssessmentSnapshots } from '~/lib/repository-code-delivery/assessment-snapshots.server'
 import { evaluateEstablishmentGrounds } from '~/lib/repository-code-delivery/grounds.server'
@@ -23,6 +27,10 @@ import {
 
 export const CODE_DELIVERY_SYNC_LIMIT = 100
 export const CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT = 10
+const CODE_DELIVERY_ASSESSMENT_TIME_BUDGET_MS = 60_000
+const CODE_DELIVERY_ASSESSMENT_REQUEST_BUDGET = 200
+
+type AssessmentSyncStop = { reason: 'rate_limit'; message: string } | { reason: 'time_budget' | 'request_budget' }
 
 export interface CodeDeliveryAssessmentSyncResult {
   processed: number
@@ -80,6 +88,8 @@ export async function syncRepositoryCodeDeliveries(
 export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
   limit: number = CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT,
 ): Promise<CodeDeliveryAssessmentSyncResult> {
+  const startedAt = performance.now()
+  const initialRequestCount = getGitHubRequestCount()
   const result: CodeDeliveryAssessmentSyncResult = {
     processed: 0,
     completed: 0,
@@ -87,58 +97,99 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
     permanentlyFailed: 0,
     rateLimited: false,
   }
-  const remaining = getGitHubRateLimitRemaining()
-  if (isRepositoryCodeDeliveryRateLimitLow(remaining)) {
-    result.rateLimited = true
-    logger.info('📚 Repository code delivery assessment snapshot sync skipped at GitHub rate limit safety buffer', {
-      remaining,
-    })
-    return result
+
+  const getStop = (): AssessmentSyncStop | null => {
+    const remaining = getGitHubRateLimitRemaining()
+    if (isRepositoryCodeDeliveryRateLimitLow(remaining)) {
+      return { reason: 'rate_limit', message: new GitHubRateLimitSafetyBufferReachedError(remaining).message }
+    }
+    if (performance.now() - startedAt >= CODE_DELIVERY_ASSESSMENT_TIME_BUDGET_MS) {
+      return { reason: 'time_budget' }
+    }
+    if (getGitHubRequestCount() - initialRequestCount >= CODE_DELIVERY_ASSESSMENT_REQUEST_BUDGET) {
+      return { reason: 'request_budget' }
+    }
+    return null
   }
 
-  const candidates = await claimRepositoryCodeDeliveryAssessmentSyncCandidates(limit)
+  let batches = 0
+  let stop = getStop()
+  if (!stop) {
+    await backfillRepositoryCodeDeliveryAssessmentSyncQueue()
+    stop = getStop()
+  }
+  while (!stop) {
+    const candidates = await claimRepositoryCodeDeliveryAssessmentSyncCandidates(limit)
+    if (candidates.length === 0) break
+    batches++
 
-  for (const [index, candidate] of candidates.entries()) {
-    result.processed++
-    try {
-      await ingestRepositoryDeliveryAssessmentSnapshots(candidate.deliveryId)
-      await markRepositoryCodeDeliveryAssessmentSyncCompleted(
-        candidate.deliveryId,
-        REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION,
-      )
-      result.completed++
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const currentRateLimit = getGitHubRateLimitRemaining()
-      if (
-        error instanceof GitHubRateLimitSafetyBufferReachedError ||
-        isRepositoryCodeDeliveryRateLimitLow(currentRateLimit)
-      ) {
-        const reason =
-          error instanceof GitHubRateLimitSafetyBufferReachedError
-            ? message
-            : `GitHub rate limit safety buffer reached (${currentRateLimit} remaining)`
-        await deferRepositoryCodeDeliveryAssessmentSync(candidate.deliveryId, reason)
-        await Promise.all(
-          candidates
-            .slice(index + 1)
-            .map(({ deliveryId }) => deferRepositoryCodeDeliveryAssessmentSync(deliveryId, reason)),
-        )
-        result.rateLimited = true
+    for (const [index, candidate] of candidates.entries()) {
+      stop = getStop()
+      if (!stop) {
+        result.processed++
+        try {
+          if (candidate.hasPreviousCompletion) {
+            await markRepositoryCodeDeliveryAssessmentSyncStarted(candidate.deliveryId)
+          }
+          await ingestRepositoryDeliveryAssessmentSnapshots(candidate.deliveryId)
+          await markRepositoryCodeDeliveryAssessmentSyncCompleted(
+            candidate.deliveryId,
+            REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION,
+          )
+          result.completed++
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          const currentRateLimit = getGitHubRateLimitRemaining()
+          if (error instanceof GitHubRateLimitSafetyBufferReachedError) {
+            stop = { reason: 'rate_limit', message }
+          } else if (isRepositoryCodeDeliveryRateLimitLow(currentRateLimit)) {
+            stop = {
+              reason: 'rate_limit',
+              message: new GitHubRateLimitSafetyBufferReachedError(currentRateLimit).message,
+            }
+          } else {
+            const permanentlyFailed = await markRepositoryCodeDeliveryAssessmentSyncFailed(
+              candidate.deliveryId,
+              message,
+            )
+            if (permanentlyFailed) result.permanentlyFailed++
+            else result.failed++
+            logger.warn(
+              `⚠️ Repository delivery assessment snapshot ingestion failed for delivery ${candidate.deliveryId}`,
+              {
+                error: message,
+                permanentlyFailed,
+              },
+            )
+          }
+        }
+      }
+
+      if (stop) {
+        const remainingIds = candidates.slice(index).map(({ deliveryId }) => deliveryId)
+        if (stop.reason === 'rate_limit') {
+          const { message } = stop
+          await Promise.all(
+            remainingIds.map((deliveryId) => deferRepositoryCodeDeliveryAssessmentSync(deliveryId, message)),
+          )
+        } else {
+          await releaseUnstartedRepositoryCodeDeliveryAssessmentSync(remainingIds)
+        }
         break
       }
-      const permanentlyFailed = await markRepositoryCodeDeliveryAssessmentSyncFailed(candidate.deliveryId, message)
-      if (permanentlyFailed) result.permanentlyFailed++
-      else result.failed++
-      logger.warn(`⚠️ Repository delivery assessment snapshot ingestion failed for delivery ${candidate.deliveryId}`, {
-        error: message,
-        permanentlyFailed,
-      })
     }
+    stop ??= getStop()
   }
 
-  if (result.processed > 0 || result.failed > 0 || result.permanentlyFailed > 0 || result.rateLimited) {
-    logger.info('📚 Repository code delivery assessment snapshot sync complete', { ...result })
+  result.rateLimited = stop?.reason === 'rate_limit'
+  if (batches > 0 || stop) {
+    logger.info('📚 Repository code delivery assessment snapshot sync complete', {
+      ...result,
+      batches,
+      stopReason: stop?.reason ?? 'queue_empty',
+      durationMs: Math.round(performance.now() - startedAt),
+      githubRequests: getGitHubRequestCount() - initialRequestCount,
+    })
   }
   return result
 }

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createAppAuth } from '@octokit/auth-app'
 import { Octokit } from '@octokit/rest'
 import { metrics } from '@opentelemetry/api'
@@ -12,9 +13,11 @@ type GitHubRateLimitStatus = {
 
 let octokit: Octokit | null = null
 let requestCount = 0
+let httpAttemptCount = 0
 let lastKnownRateLimitRemaining: number | null = null
 let lastKnownRateLimitStatus: GitHubRateLimitStatus | null = null
 let lastGitHubRateLimitBlockedUntil: number | null = null
+const requestLogContext = new AsyncLocalStorage<Parameters<typeof logOutgoingHttp>[0]>()
 
 export const GITHUB_RATE_LIMIT_SAFETY_BUFFER = 200
 
@@ -108,6 +111,10 @@ export function getGitHubRateLimitRemaining(): number | null {
   return lastKnownRateLimitRemaining
 }
 
+export function getGitHubRequestCount(): number {
+  return httpAttemptCount
+}
+
 export function getGitHubRetryAt(): Date | null {
   const quotaReset =
     lastKnownRateLimitStatus && lastKnownRateLimitStatus.remaining < GITHUB_RATE_LIMIT_SAFETY_BUFFER
@@ -168,9 +175,45 @@ function getGitHubRequestLogContext(path: string) {
   }
 }
 
-function getGitHubRequestId(headers: Record<string, unknown> | undefined): string | undefined {
-  const id = headers?.['x-github-request-id']
-  return typeof id === 'string' && /^[\da-f:]+$/i.test(id) ? id : undefined
+async function fetchGitHubAttempt(input: RequestInfo | URL, options?: RequestInit): Promise<Response> {
+  const attemptNumber = ++httpAttemptCount
+  const url = new URL(input instanceof Request ? input.url : input)
+  const inheritedContext = requestLogContext.getStore()
+  const context =
+    inheritedContext && !url.pathname.startsWith('/app/')
+      ? inheritedContext
+      : {
+          area: 'github' as const,
+          method: options?.method ?? (input instanceof Request ? input.method : 'GET'),
+          host: url.hostname,
+          path: url.pathname,
+          ...getGitHubRequestLogContext(url.pathname),
+        }
+  const start = Date.now()
+  let response: Response
+  try {
+    response = await globalThis.fetch(input, options)
+  } catch (error) {
+    logOutgoingHttp(
+      { ...context, http_attempt_number: attemptNumber, duration_ms: Date.now() - start, error: 'Request failed' },
+      'error',
+    )
+    throw error
+  }
+  const id = response.headers.get('x-github-request-id')
+  const failed = response.status >= 400 || response.status === 304
+  logOutgoingHttp(
+    {
+      ...context,
+      http_attempt_number: attemptNumber,
+      status_code: response.status,
+      duration_ms: Date.now() - start,
+      github_request_id: id && /^[\da-f:]+$/i.test(id) ? id : undefined,
+      ...(failed && { error: 'Request failed' }),
+    },
+    failed ? 'error' : 'info',
+  )
+  return response
 }
 
 export function getGitHubClient(): Octokit {
@@ -185,6 +228,7 @@ export function getGitHubClient(): Octokit {
       warn: (msg: string) => logger.warn(msg),
       error: () => {},
     }
+    const request = { fetch: fetchGitHubAttempt }
 
     if (appId && privateKey && installationId) {
       logger.info('🔐 Using GitHub App authentication')
@@ -202,6 +246,7 @@ export function getGitHubClient(): Octokit {
           installationId: parseInt(installationId, 10),
         },
         log,
+        request,
       })
     } else if (pat) {
       logger.info('🔑 Using Personal Access Token authentication')
@@ -209,6 +254,7 @@ export function getGitHubClient(): Octokit {
       octokit = new Octokit({
         auth: pat,
         log,
+        request,
       })
     } else {
       throw new Error(
@@ -254,34 +300,16 @@ export function getGitHubClient(): Octokit {
         ...getGitHubRequestLogContext(path),
         ...(options.page !== undefined && { page: options.page }),
       }
-      return withGitHubSpan(`${method} ${spanPath}`, async () => {
-        const start = Date.now()
-        try {
-          const response = await request(options)
-          logOutgoingHttp({
-            ...logContext,
-            status_code: response.status,
-            duration_ms: Date.now() - start,
-            github_request_id: getGitHubRequestId(response.headers),
-          })
-          return response
-        } catch (error) {
-          const requestError = error as { status?: unknown; response?: { headers?: Record<string, unknown> } } | null
-          const headers = requestError?.response?.headers
-          getGitHubRateLimitError(error)
-          logOutgoingHttp(
-            {
-              ...logContext,
-              ...(typeof requestError?.status === 'number' && { status_code: requestError.status }),
-              duration_ms: Date.now() - start,
-              github_request_id: getGitHubRequestId(headers),
-              error: 'Request failed',
-            },
-            'error',
-          )
-          throw error
-        }
-      })
+      return withGitHubSpan(`${method} ${spanPath}`, () =>
+        requestLogContext.run(logContext, async () => {
+          try {
+            return await request(options)
+          } catch (error) {
+            getGitHubRateLimitError(error)
+            throw error
+          }
+        }),
+      )
     })
   }
 

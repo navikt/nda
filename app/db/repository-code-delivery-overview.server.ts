@@ -1174,9 +1174,9 @@ export async function getRepositoryCodeDeliveryEvidence(
                   WHEN sync.failed_permanently THEN 'permanently_failed'
                   WHEN sync.locked_until > now() THEN 'processing'
                   WHEN sync.delivery_id IS NULL THEN 'not_queued'
+                  WHEN sync.next_attempt_at > now() THEN 'retry_wait'
                   WHEN sync.completed_at IS NOT NULL
                        AND sync.completed_assessment_version < $3 THEN 'outdated'
-                  WHEN sync.next_attempt_at > now() THEN 'retry_wait'
                   ELSE 'queued'
                 END,
                 'attempt_count', COALESCE(sync.attempt_count, 0),
