@@ -19,7 +19,6 @@ const repository = { id: 5, githubOwner: 'navikt', githubRepoName: 'glad-fjord' 
 export const MedData: Story = {
   args: {
     repository,
-    tracking: { enabled: true, since: '2026-10-01T08:00:00.000Z' },
     overview: {
       deliveryCount: 2,
       linkedDeploymentCount: 5,
@@ -130,12 +129,11 @@ export const MedData: Story = {
   },
 }
 
-export const Av: Story = {
+export const IngenLeveranser: Story = {
   args: {
     followUpCounts: { approved: 0, not_approved: 0, incomplete: 0, no_changes: 0 },
     filteredTotal: 0,
     repository,
-    tracking: { enabled: false, since: null },
     overview: { deliveryCount: 0, linkedDeploymentCount: 0, awaitingDeploymentCount: 0, unresolvedByReason: {} },
     historyReadiness: {
       applications: [],

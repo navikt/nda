@@ -395,74 +395,6 @@ describe('updateRepositorySettingsByRepositoryId', () => {
     expect(await getEffectiveDefaultBranch(appB)).toBe('develop')
   })
 
-  it('toggles code delivery tracking, sets the start time once and writes audit log entries', async () => {
-    const appId = await seedApp(pool, { teamSlug: 'team-track-r', appName: 'app-track-r', environment: 'prod-gcp' })
-    await seedApplicationRepository(pool, {
-      monitoredAppId: appId,
-      githubOwner: 'navikt',
-      githubRepo: 'track-repo',
-      githubRepoId: '4043',
-    })
-    const repositoryId = await seedRepository(pool, {
-      githubRepoId: '4043',
-      githubOwner: 'navikt',
-      githubRepoName: 'track-repo',
-    })
-    const toggle = (codeDeliveryTracking: boolean) =>
-      updateRepositorySettingsByRepositoryId({
-        repositoryId,
-        patch: { codeDeliveryTracking },
-        changedByNavIdent: 'Z990001',
-        actor: adminActor,
-      })
-    const readRepository = async () =>
-      (
-        await pool.query<{ code_delivery_tracking: boolean; code_delivery_tracking_since: Date | null }>(
-          'SELECT code_delivery_tracking, code_delivery_tracking_since FROM repositories WHERE id = $1',
-          [repositoryId],
-        )
-      ).rows[0]
-
-    expect(await readRepository()).toEqual({ code_delivery_tracking: false, code_delivery_tracking_since: null })
-
-    const enabled = await toggle(true)
-    expect(enabled.ok && enabled.changedKeys).toEqual([REPOSITORY_SETTING_KEYS.CODE_DELIVERY_TRACKING])
-    const afterEnable = await readRepository()
-    expect(afterEnable.code_delivery_tracking).toBe(true)
-    expect(afterEnable.code_delivery_tracking_since).not.toBeNull()
-
-    const { rows: deliveryRows } = await pool.query<{ id: number }>(
-      `INSERT INTO repository_code_deliveries (repository_id, base_sha, head_sha, created_at)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
-      [repositoryId, '1'.repeat(40), '2'.repeat(40), new Date(Date.now() - 24 * 60 * 60 * 1000)],
-    )
-
-    const unchanged = await toggle(true)
-    expect(unchanged.ok && unchanged.changedKeys).toEqual([])
-
-    await toggle(false)
-    await toggle(true)
-    const afterReEnable = await readRepository()
-    expect(afterReEnable.code_delivery_tracking).toBe(true)
-    expect(afterReEnable.code_delivery_tracking_since).toEqual(afterEnable.code_delivery_tracking_since)
-    const queuedDeliveries = await pool.query(
-      'SELECT delivery_id FROM repository_code_delivery_assessment_sync WHERE delivery_id = $1',
-      [deliveryRows[0].id],
-    )
-    expect(queuedDeliveries.rowCount).toBe(1)
-
-    const log = await pool.query(
-      'SELECT new_value FROM repo_config_audit_log WHERE repository_id = $1 AND setting_key = $2 ORDER BY id',
-      [repositoryId, REPOSITORY_SETTING_KEYS.CODE_DELIVERY_TRACKING],
-    )
-    expect(log.rows.map((row) => row.new_value)).toEqual([
-      { code_delivery_tracking: true },
-      { code_delivery_tracking: false },
-      { code_delivery_tracking: true },
-    ])
-  })
-
   it('rejects the update when the actor has no admin access to any linked app', async () => {
     const appId = await seedApp(pool, { teamSlug: 'team-unauth-r', appName: 'app-unauth-r', environment: 'prod-gcp' })
     await seedApplicationRepository(pool, {
@@ -683,16 +615,6 @@ describe('getRepositoryByOwnerRepo', () => {
     expect(result.status).toBe('found')
     if (result.status === 'found') {
       expect(result.repository.github_repo_id).toBe('6060')
-    }
-  })
-
-  it('has code delivery tracking disabled by default', async () => {
-    await seedRepository(pool, { githubRepoId: '6061', githubOwner: 'navikt', githubRepoName: 'tracking-default' })
-
-    const result = await getRepositoryByOwnerRepo('navikt', 'tracking-default')
-    expect(result.status).toBe('found')
-    if (result.status === 'found') {
-      expect(result.repository.code_delivery_tracking).toBe(false)
     }
   })
 

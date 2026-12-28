@@ -9,14 +9,10 @@ const markRepositoryCodeDeliveryAssessmentSyncCompleted = vi.fn()
 const markRepositoryCodeDeliveryAssessmentSyncFailed = vi.fn()
 const getGitHubRateLimitRemaining = vi.fn()
 const ingestRepositoryDeliveryAssessmentSnapshots = vi.fn()
-const getRepositoryIdsWithCodeDeliveryTracking = vi.fn()
-const backfillEligibleWorkflowRunRepositoryIds = vi.fn()
+const backfillWorkflowRunRepositoryIdsForCodeDeliveries = vi.fn()
 
-vi.mock('~/db/repositories.server', () => ({
-  getRepositoryIdsWithCodeDeliveryTracking: () => getRepositoryIdsWithCodeDeliveryTracking(),
-}))
 vi.mock('~/db/workflow-run-repository-backfill-coverage.server', () => ({
-  backfillEligibleWorkflowRunRepositoryIds: (...args: unknown[]) => backfillEligibleWorkflowRunRepositoryIds(...args),
+  backfillWorkflowRunRepositoryIdsForCodeDeliveries: () => backfillWorkflowRunRepositoryIdsForCodeDeliveries(),
 }))
 
 vi.mock('~/db/repository-code-delivery-establishment.server', () => ({
@@ -65,14 +61,13 @@ describe('syncRepositoryCodeDeliveries', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     getGitHubRateLimitRemaining.mockReturnValue(null)
-    getRepositoryIdsWithCodeDeliveryTracking.mockResolvedValue([])
+    backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockResolvedValue(0)
   })
 
-  it('backfills tracked repositories before reading deployments awaiting registration', async () => {
-    getRepositoryIdsWithCodeDeliveryTracking.mockResolvedValue([5, 9])
-    backfillEligibleWorkflowRunRepositoryIds.mockResolvedValue(1)
+  it('backfills repository IDs once before reading deployments awaiting registration', async () => {
+    backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockResolvedValue(1)
     getDeploymentIdsAwaitingCodeDelivery.mockImplementation(async () => {
-      expect(backfillEligibleWorkflowRunRepositoryIds.mock.calls).toEqual([[5], [9]])
+      expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries).toHaveBeenCalledTimes(1)
       return [3]
     })
     evaluateEstablishmentGrounds.mockResolvedValue(GROUNDS)
@@ -82,8 +77,7 @@ describe('syncRepositoryCodeDeliveries', () => {
   })
 
   it('does not register deliveries if repository backfill fails', async () => {
-    getRepositoryIdsWithCodeDeliveryTracking.mockResolvedValue([5])
-    backfillEligibleWorkflowRunRepositoryIds.mockRejectedValue(new Error('backfill failed'))
+    backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockRejectedValue(new Error('backfill failed'))
 
     await expect(syncRepositoryCodeDeliveries()).rejects.toThrow('backfill failed')
     expect(getDeploymentIdsAwaitingCodeDelivery).not.toHaveBeenCalled()
@@ -97,6 +91,29 @@ describe('syncRepositoryCodeDeliveries', () => {
     expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledWith(CODE_DELIVERY_SYNC_LIMIT)
     expect(Object.values(counts).every((count) => count === 0)).toBe(true)
     expect(evaluateEstablishmentGrounds).not.toHaveBeenCalled()
+  })
+
+  it('defers registration when the GitHub rate-limit budget is already low', async () => {
+    getGitHubRateLimitRemaining.mockReturnValue(199)
+
+    await syncRepositoryCodeDeliveries()
+
+    expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries).not.toHaveBeenCalled()
+    expect(getDeploymentIdsAwaitingCodeDelivery).not.toHaveBeenCalled()
+  })
+
+  it('leaves the rest of the batch queued if the GitHub rate-limit budget runs low', async () => {
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([3, 1])
+    getGitHubRateLimitRemaining.mockReturnValue(200)
+    evaluateEstablishmentGrounds.mockImplementation(async () => {
+      getGitHubRateLimitRemaining.mockReturnValue(199)
+      return GROUNDS
+    })
+    establishCodeDeliveryForDeployment.mockResolvedValue({ outcome: 'created', deliveryId: 1 })
+
+    expect(await syncRepositoryCodeDeliveries()).toMatchObject({ created: 1, failed: 0 })
+    expect(evaluateEstablishmentGrounds).toHaveBeenCalledExactlyOnceWith(3)
+    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledExactlyOnceWith(3, GROUNDS)
   })
 
   it('evaluates grounds and establishes deployments in the given order', async () => {

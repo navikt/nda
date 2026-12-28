@@ -248,7 +248,7 @@ describe('getWorkflowRunRepositoryBackfillCoverage', () => {
     expect(query).toContain("lower(workflow_run_data->>'head_sha') IS DISTINCT FROM lower(commit_sha)")
     expect(query).toContain("c.classification = 'eligible'")
     expect(query).toContain('d.repository_id IS NULL')
-    expect(query).toContain('SET repository_id = $1')
+    expect(query).toContain('SET repository_id = c.repository_id')
     expect(parameters).toEqual([216])
   })
 })

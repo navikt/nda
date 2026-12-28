@@ -58,13 +58,11 @@ export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
       `INSERT INTO repository_code_delivery_assessment_sync (delivery_id)
        SELECT delivery.id
        FROM repository_code_deliveries delivery
-       JOIN repositories repository ON repository.id = delivery.repository_id
-       WHERE repository.code_delivery_tracking_since IS NOT NULL
-         AND NOT EXISTS (
-           SELECT 1
-           FROM repository_code_delivery_assessment_sync existing
-           WHERE existing.delivery_id = delivery.id
-         )
+       WHERE NOT EXISTS (
+         SELECT 1
+         FROM repository_code_delivery_assessment_sync existing
+         WHERE existing.delivery_id = delivery.id
+       )
        ON CONFLICT (delivery_id) DO NOTHING`,
     )
 
@@ -72,13 +70,10 @@ export async function claimRepositoryCodeDeliveryAssessmentSyncCandidates(
       `WITH candidates AS (
          SELECT sync.delivery_id
          FROM repository_code_delivery_assessment_sync sync
-         JOIN repository_code_deliveries delivery ON delivery.id = sync.delivery_id
-         JOIN repositories repository ON repository.id = delivery.repository_id
          WHERE (sync.completed_at IS NULL OR sync.completed_assessment_version < $2)
            AND sync.next_attempt_at <= now()
            AND (sync.locked_until IS NULL OR sync.locked_until < now())
            AND sync.failed_permanently = false
-           AND repository.code_delivery_tracking = true
          ORDER BY sync.next_attempt_at, sync.delivery_id
          LIMIT $1
          FOR UPDATE OF sync SKIP LOCKED

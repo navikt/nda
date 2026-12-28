@@ -44,13 +44,10 @@ import {
 } from './repository.$owner.$repo.admin.code-deliveries'
 
 const params = { owner: 'navikt', repo: 'glad-fjord' }
-const since = new Date('2026-10-01T08:00:00Z')
 const repository = {
   id: 5,
   github_owner: 'navikt',
   github_repo_name: 'glad-fjord',
-  code_delivery_tracking: true,
-  code_delivery_tracking_since: since,
 }
 const counts = { approved: 21, not_approved: 22, incomplete: 1, no_changes: 1 }
 const resultPage = { deliveries: [], counts, total: 22, page: 2, totalPages: 2 }
@@ -149,7 +146,6 @@ describe('repository code deliveries loader', () => {
     )
     expect(result).toMatchObject({
       repository: { id: 5, githubOwner: 'navikt', githubRepoName: 'glad-fjord' },
-      tracking: { enabled: true, since },
       followUpCounts: counts,
       filteredTotal: 22,
       page: 2,

@@ -1,4 +1,3 @@
-import { getRepositoryIdsWithCodeDeliveryTracking } from '~/db/repositories.server'
 import {
   claimRepositoryCodeDeliveryAssessmentSyncCandidates,
   deferRepositoryCodeDeliveryAssessmentSync,
@@ -11,7 +10,7 @@ import {
   establishCodeDeliveryForDeployment,
   getDeploymentIdsAwaitingCodeDelivery,
 } from '~/db/repository-code-delivery-establishment.server'
-import { backfillEligibleWorkflowRunRepositoryIds } from '~/db/workflow-run-repository-backfill-coverage.server'
+import { backfillWorkflowRunRepositoryIdsForCodeDeliveries } from '~/db/workflow-run-repository-backfill-coverage.server'
 import { GITHUB_RATE_LIMIT_SAFETY_BUFFER, getGitHubRateLimitRemaining } from '~/lib/github'
 import { logger } from '~/lib/logger.server'
 import {
@@ -31,20 +30,30 @@ export interface CodeDeliveryAssessmentSyncResult {
   rateLimited: boolean
 }
 
+function isGitHubRateLimitLow(remaining: number | null): boolean {
+  return remaining !== null && remaining < GITHUB_RATE_LIMIT_SAFETY_BUFFER
+}
+
 export async function syncRepositoryCodeDeliveries(
   limit: number = CODE_DELIVERY_SYNC_LIMIT,
 ): Promise<Record<EstablishmentOutcome['outcome'] | 'failed', number>> {
   const counts = { skipped: 0, unresolved: 0, stale_grounds: 0, already_linked: 0, linked: 0, created: 0, failed: 0 }
-  const repositoryIds = await getRepositoryIdsWithCodeDeliveryTracking()
-  for (const repositoryId of repositoryIds) {
-    const updated = await backfillEligibleWorkflowRunRepositoryIds(repositoryId)
-    if (updated > 0) {
-      logger.info('Repository IDs backfilled before code delivery registration', { repositoryId, updated })
-    }
+  if (isGitHubRateLimitLow(getGitHubRateLimitRemaining())) {
+    logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer')
+    return counts
+  }
+
+  const updated = await backfillWorkflowRunRepositoryIdsForCodeDeliveries()
+  if (updated > 0) {
+    logger.info('Repository IDs backfilled before code delivery registration', { updated })
   }
   const deploymentIds = await getDeploymentIdsAwaitingCodeDelivery(limit)
 
   for (const deploymentId of deploymentIds) {
+    if (isGitHubRateLimitLow(getGitHubRateLimitRemaining())) {
+      logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer')
+      break
+    }
     try {
       const grounds = await evaluateEstablishmentGrounds(deploymentId)
       if (!grounds) {
@@ -78,7 +87,7 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
     rateLimited: false,
   }
   const remaining = getGitHubRateLimitRemaining()
-  if (remaining !== null && remaining < GITHUB_RATE_LIMIT_SAFETY_BUFFER) {
+  if (isGitHubRateLimitLow(remaining)) {
     result.rateLimited = true
     logger.info('📚 Repository code delivery assessment snapshot sync skipped at GitHub rate limit safety buffer', {
       remaining,
@@ -100,10 +109,7 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const currentRateLimit = getGitHubRateLimitRemaining()
-      if (
-        error instanceof GitHubRateLimitSafetyBufferReachedError ||
-        (currentRateLimit !== null && currentRateLimit < GITHUB_RATE_LIMIT_SAFETY_BUFFER)
-      ) {
+      if (error instanceof GitHubRateLimitSafetyBufferReachedError || isGitHubRateLimitLow(currentRateLimit)) {
         const reason =
           error instanceof GitHubRateLimitSafetyBufferReachedError
             ? message

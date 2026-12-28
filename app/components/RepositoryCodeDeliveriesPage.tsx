@@ -1,7 +1,6 @@
 import {
   Accordion,
   Link as AkselLink,
-  Alert,
   BodyShort,
   Box,
   Button,
@@ -28,7 +27,6 @@ type DateValue = Date | string
 
 export interface RepositoryCodeDeliveriesPageProps {
   repository: { id: number; githubOwner: string; githubRepoName: string }
-  tracking: { enabled: boolean; since: DateValue | null }
   status: RepositoryDeliveryApprovalAssessment['status'] | 'all'
   followUpCounts: Record<RepositoryDeliveryApprovalAssessment['status'], number>
   filteredTotal: number
@@ -118,7 +116,6 @@ function CommitLink({
 
 export function RepositoryCodeDeliveriesPage({
   repository,
-  tracking,
   overview,
   historyReadiness,
   status,
@@ -309,17 +306,10 @@ export function RepositoryCodeDeliveriesPage({
           Registrerte kodeleveranser
         </Heading>
         <BodyShort textColor="subtle">
-          Pilotvisning for {repository.githubOwner}/{repository.githubRepoName}. Registreringen påvirker ikke
+          Viser kodeleveranser for {repository.githubOwner}/{repository.githubRepoName}. Registreringen påvirker ikke
           godkjenning av deployments.
         </BodyShort>
       </div>
-      {!tracking.enabled && (
-        <Alert variant="info" size="small">
-          Registreringen er av for dette repositoryet.
-          {tracking.since ? ` Den ble første gang slått på ${formatAuditLogTimestamp(tracking.since)}.` : ''} Slå den på
-          under admin for å {tracking.since ? 'fortsette' : 'begynne'} å registrere.
-        </Alert>
-      )}
       <Box padding="space-24" borderRadius="8" background="raised" borderColor="neutral-subtle" borderWidth="1">
         <VStack gap="space-16">
           <Heading size="small" level="2">

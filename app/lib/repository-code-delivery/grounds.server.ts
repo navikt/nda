@@ -22,7 +22,7 @@ export async function evaluateEstablishmentGrounds(deploymentId: number): Promis
 
   const onApprovedBranch = defaultBranch
     ? await isCommitOnBranch(githubOwner, githubRepoName, headSha, defaultBranch)
-    : false
+    : null
 
   let ancestry: AncestryStatus | null | 'not_required' = 'not_required'
   if (onApprovedBranch === true && !headHasDelivery && latestDeliveryHeadSha) {

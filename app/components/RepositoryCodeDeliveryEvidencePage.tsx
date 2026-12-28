@@ -132,11 +132,6 @@ function assessmentSyncStatus(status: RepositoryCodeDeliveryEvidence['assessment
     RepositoryCodeDeliveryEvidence['assessment_sync']['status'],
     { label: string; color: 'neutral' | 'info' | 'success' | 'warning' | 'danger'; description: string }
   > = {
-    tracking_disabled: {
-      label: 'Sporing deaktivert',
-      color: 'neutral',
-      description: 'Repositoryet har ikke aktiv synkronisering av leveranseevidens.',
-    },
     not_queued: {
       label: 'Ikke lagt i kø',
       color: 'neutral',

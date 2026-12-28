@@ -41,7 +41,6 @@ const context = {
   repository_code_delivery_id: 7,
   github_owner: 'navikt',
   github_repo_name: 'glad-fjord',
-  code_delivery_tracking: true,
   unresolved_reason: null,
   verification_run_at: new Date('2026-10-20T10:01:00Z'),
   verification_base_sha: 'c'.repeat(40),
@@ -177,7 +176,6 @@ describe('deployment repository comparison read', () => {
   it.each([
     [{ repository_id: null }, 'missing_repository'],
     [{ commit_sha: null }, 'missing_commit_sha'],
-    [{ code_delivery_tracking: false }, 'tracking_disabled'],
   ])('explains missing linkage without inventing a delivery: %s', async (patch, reason) => {
     setContext({ ...patch, repository_code_delivery_id: null })
     getDelivery.mockResolvedValue(null)

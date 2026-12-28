@@ -1,7 +1,7 @@
 import { CogIcon } from '@navikt/aksel-icons'
-import { BodyShort, Heading, HStack, VStack } from '@navikt/ds-react'
+import { Link as AkselLink, BodyShort, Heading, HStack, VStack } from '@navikt/ds-react'
 import { useEffect, useState } from 'react'
-import { useLoaderData, useRevalidator } from 'react-router'
+import { Link, useLoaderData, useRevalidator } from 'react-router'
 import { ActionAlert } from '~/components/ActionAlert'
 import { getGitHubDataStatsForRepository } from '~/db/github-data.server'
 import { getRepoConfigAuditLog } from '~/db/repositories.server'
@@ -13,7 +13,6 @@ import { resolveRepositoryFromParams } from '~/lib/repository-resolution.server'
 import { requireParams } from '~/lib/route-params.server'
 import type { Route } from './+types/repository.$owner.$repo.admin'
 import { AuditStartYearSettings } from './repository.$owner.$repo.admin/AuditStartYearSettings'
-import { CodeDeliveryTrackingSettings } from './repository.$owner.$repo.admin/CodeDeliveryTrackingSettings'
 import { DefaultBranchSettings } from './repository.$owner.$repo.admin/DefaultBranchSettings'
 import { FetchVerificationDataSection } from './repository.$owner.$repo.admin/FetchVerificationDataSection'
 import { ImplicitApprovalSettings } from './repository.$owner.$repo.admin/ImplicitApprovalSettings'
@@ -56,10 +55,6 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     auditStartYear: repository.audit_start_year,
     implicitApprovalSettings: { mode: repository.implicit_approval_mode },
     defaultBranch: repository.default_branch,
-    codeDeliveryTracking: {
-      enabled: repository.code_delivery_tracking,
-      since: repository.code_delivery_tracking_since,
-    },
     recentConfigChanges,
     githubDataStats,
     latestFetchJob,
@@ -75,7 +70,6 @@ export default function RepositoryAdminRoute({ actionData }: Route.ComponentProp
     auditStartYear,
     implicitApprovalSettings,
     defaultBranch,
-    codeDeliveryTracking,
     recentConfigChanges,
     githubDataStats,
     latestFetchJob,
@@ -168,12 +162,14 @@ export default function RepositoryAdminRoute({ actionData }: Route.ComponentProp
 
           <ImplicitApprovalSettings repositoryId={repository.id} implicitApprovalSettings={implicitApprovalSettings} />
 
-          <CodeDeliveryTrackingSettings
-            repositoryId={repository.id}
-            githubOwner={repository.github_owner}
-            githubRepoName={repository.github_repo_name}
-            codeDeliveryTracking={codeDeliveryTracking}
-          />
+          <BodyShort size="small">
+            <AkselLink
+              as={Link}
+              to={`/repository/${repository.github_owner}/${repository.github_repo_name}/admin/code-deliveries?repositoryId=${repository.id}`}
+            >
+              Se registrerte kodeleveranser
+            </AkselLink>
+          </BodyShort>
 
           <FetchVerificationDataSection
             repositoryId={repository.id}

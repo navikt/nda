@@ -120,10 +120,6 @@ export async function loader({ request, params }: Route.LoaderArgs) {
         githubOwner: repository.github_owner,
         githubRepoName: repository.github_repo_name,
       },
-      tracking: {
-        enabled: repository.code_delivery_tracking,
-        since: repository.code_delivery_tracking_since,
-      },
       overview,
       historyReadiness,
       deliveries: followUp.deliveries,

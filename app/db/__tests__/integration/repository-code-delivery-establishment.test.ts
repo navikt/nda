@@ -315,17 +315,15 @@ describe('establishCodeDeliveryForDeployment', () => {
     expect(await getDeliveries(repositoryId)).toHaveLength(2)
   })
 
-  it('does nothing when tracking is disabled', async () => {
+  it('registers deployments even when the legacy tracking flag is false', async () => {
     const repositoryId = await createRepository({ tracking: false })
     const appId = await createApp('app-a')
     const deploymentId = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_100 })
 
-    expect(await establish(deploymentId)).toEqual({
-      outcome: 'skipped',
-      reason: 'tracking_disabled',
-    })
-    expect(await getDeliveries(repositoryId)).toEqual([])
-    expect(await getLinkedDeliveryId(deploymentId)).toBeNull()
+    const result = await establish(deploymentId)
+
+    expect(result).toMatchObject({ outcome: 'created', deliveryId: expect.any(Number) })
+    expect(await getLinkedDeliveryId(deploymentId)).toEqual(expect.any(Number))
   })
 
   it('skips deployments without repository identity', async () => {
@@ -441,9 +439,8 @@ describe('establishCodeDeliveryForDeployment', () => {
   })
 
   it('does not register unresolved for skipped deployments', async () => {
-    const repositoryId = await createRepository({ tracking: false })
     const appId = await createApp('app-a')
-    const deploymentId = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_100 })
+    const deploymentId = await createDeployment({ appId, appName: 'app-a', repositoryId: null, commitSha: SHA_100 })
 
     await establishUnresolved(deploymentId, 'ancestry_unknown')
 
@@ -525,34 +522,16 @@ describe('getEstablishmentContext', () => {
     expect((await getEstablishmentContext(first))?.headHasDelivery).toBe(true)
   })
 
-  it('returns null when tracking is disabled, repository is missing or the SHA is not full', async () => {
-    const disabled = await createRepository({ tracking: false, githubRepoId: '901' })
-    const enabled = await createRepository({ githubRepoId: '902' })
+  it('reads the context regardless of the legacy flag but requires a repository and a full SHA', async () => {
+    const repositoryId = await createRepository({ tracking: false })
     const appId = await createApp('app-a')
-    const trackingOff = await createDeployment({ appId, appName: 'app-a', repositoryId: disabled, commitSha: SHA_100 })
+    const eligible = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_100 })
     const noRepository = await createDeployment({ appId, appName: 'app-a', repositoryId: null, commitSha: SHA_100 })
-    const shortSha = await createDeployment({ appId, appName: 'app-a', repositoryId: enabled, commitSha: 'abc123' })
+    const shortSha = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: 'abc123' })
 
-    expect(await getEstablishmentContext(trackingOff)).toBeNull()
+    expect(await getEstablishmentContext(eligible)).toMatchObject({ repositoryId, headSha: SHA_100 })
     expect(await getEstablishmentContext(noRepository)).toBeNull()
     expect(await getEstablishmentContext(shortSha)).toBeNull()
-  })
-})
-
-describe('code delivery tracking start', () => {
-  it('records when tracking was enabled', async () => {
-    const repositoryId = await createRepository({ tracking: false })
-    const before = await pool.query('SELECT code_delivery_tracking_since FROM repositories WHERE id = $1', [
-      repositoryId,
-    ])
-    expect(before.rows[0].code_delivery_tracking_since).toBeNull()
-
-    await pool.query('UPDATE repositories SET code_delivery_tracking = true WHERE id = $1', [repositoryId])
-
-    const after = await pool.query('SELECT code_delivery_tracking_since FROM repositories WHERE id = $1', [
-      repositoryId,
-    ])
-    expect(after.rows[0].code_delivery_tracking_since).not.toBeNull()
   })
 })
 
@@ -672,9 +651,9 @@ describe('deployment repository comparison', () => {
 describe('getDeploymentIdsAwaitingCodeDelivery', () => {
   const DAY = 24 * 60 * 60 * 1000
 
-  it('returns historical and new unlinked full-SHA deployments of tracked repositories in creation order', async () => {
+  it('returns historical and new unlinked full-SHA deployments across repositories in creation order per repository', async () => {
     const repositoryId = await createRepository()
-    const untracked = await createRepository({ tracking: false, githubRepoId: '901' })
+    const legacy = await createRepository({ tracking: false, githubRepoId: '901' })
     const appId = await createApp('app-a')
     const old = await createDeployment({
       appId,
@@ -706,12 +685,12 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
       createdAt: new Date(Date.now() + 3000),
     })
     await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: 'abc123' })
-    await createDeployment({ appId, appName: 'app-a', repositoryId: untracked, commitSha: SHA_100 })
+    const fromLegacy = await createDeployment({ appId, appName: 'app-a', repositoryId: legacy, commitSha: SHA_100 })
     await establish(linked)
 
     const ids = await getDeploymentIdsAwaitingCodeDelivery(100)
 
-    expect(ids).toEqual([old, earlier, later])
+    expect(ids).toEqual([old, earlier, later, fromLegacy])
   })
 
   it('respects the limit', async () => {

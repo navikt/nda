@@ -254,15 +254,7 @@ export interface RepositoryCodeDeliveryEvidence {
   created_at: Date
   first_deployed_at?: Date | null
   assessment_sync: {
-    status:
-      | 'tracking_disabled'
-      | 'not_queued'
-      | 'queued'
-      | 'processing'
-      | 'retry_wait'
-      | 'outdated'
-      | 'completed'
-      | 'permanently_failed'
+    status: 'not_queued' | 'queued' | 'processing' | 'retry_wait' | 'outdated' | 'completed' | 'permanently_failed'
     attempt_count: number
     next_attempt_at: string | null
     locked_until: string | null
@@ -1092,11 +1084,9 @@ export async function getRepositoryCodeDeliveryOverview(
     client.query<{ count: number }>(
       `SELECT count(*)::int AS count
        FROM deployments d
-       JOIN repositories r ON r.id = d.repository_id
        JOIN monitored_applications ma ON ma.id = d.monitored_app_id
        LEFT JOIN repository_code_delivery_unresolved u ON u.deployment_id = d.id AND u.resolved_at IS NULL
        WHERE d.repository_id = $1
-         AND r.code_delivery_tracking = true
          AND d.repository_code_delivery_id IS NULL
          AND d.commit_sha ~ '^[0-9a-fA-F]{40}$'
          AND u.deployment_id IS NULL`,
@@ -1183,8 +1173,6 @@ export async function getRepositoryCodeDeliveryEvidence(
                        AND sync.completed_assessment_version >= $3 THEN 'completed'
                   WHEN sync.failed_permanently THEN 'permanently_failed'
                   WHEN sync.locked_until > now() THEN 'processing'
-                  WHEN NOT repository.code_delivery_tracking
-                       OR repository.code_delivery_tracking_since IS NULL THEN 'tracking_disabled'
                   WHEN sync.delivery_id IS NULL THEN 'not_queued'
                   WHEN sync.completed_at IS NOT NULL
                        AND sync.completed_assessment_version < $3 THEN 'outdated'
@@ -1208,7 +1196,6 @@ export async function getRepositoryCodeDeliveryEvidence(
                    CROSS JOIN LATERAL jsonb_array_elements_text(checked.value) AS parent(number))
               ) AS assessment_sync
        FROM repository_code_deliveries c
-       JOIN repositories repository ON repository.id = c.repository_id
        LEFT JOIN repository_code_delivery_assessment_sync sync ON sync.delivery_id = c.id
        WHERE c.repository_id = $1 AND c.id = $2`,
       [repositoryId, deliveryId, REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION],

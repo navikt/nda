@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { closePool } from '~/db/connection.server'
 import {
   backfillEligibleWorkflowRunRepositoryIds,
+  backfillWorkflowRunRepositoryIdsForCodeDeliveries,
   getWorkflowRunRepositoryBackfillCoverage,
   getWorkflowRunRepositoryBackfillPreview,
 } from '~/db/workflow-run-repository-backfill-coverage.server'
@@ -278,7 +279,7 @@ describe('getWorkflowRunRepositoryBackfillCoverage', () => {
       await seedWorkflowRun(22, workflowRun({ event }))
       await seedWorkflowRun(23, workflowRun({ event, head_sha: 'b'.repeat(40) }))
 
-      await expect(backfillEligibleWorkflowRunRepositoryIds(repositoryId)).resolves.toBe(2)
+      await expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries()).resolves.toBe(2)
       await expect(backfillEligibleWorkflowRunRepositoryIds(repositoryId)).resolves.toBe(0)
 
       await pool.query(
