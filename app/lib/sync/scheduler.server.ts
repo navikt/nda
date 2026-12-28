@@ -1,4 +1,8 @@
-import { REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY, withSyncClient } from '~/db/connection.server'
+import {
+  REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
+  REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY,
+  withSyncClient,
+} from '~/db/connection.server'
 import { cleanupOldSnapshots } from '~/db/github-data.server'
 import { getAllMonitoredApplications } from '~/db/monitored-applications.server'
 import { deferSiblingWork, getBlockingSiblingCandidates, type SiblingWork } from '~/db/sibling-verification.server'
@@ -20,7 +24,7 @@ let periodicSyncStarted = false
 export const VERIFY_LIMIT_PER_APP = 50
 
 const APP_THROTTLE_MS = 250
-const REPOSITORY_ASSESSMENT_SYNC_INTERVAL_MS = 60_000
+const REPOSITORY_SYNC_INTERVAL_MS = 60_000
 
 export async function syncNewDeploymentsWithLock(
   monitoredAppId: number,
@@ -228,12 +232,6 @@ export async function runPeriodicSync(): Promise<void> {
         logger.error('Failed to archive GitHub check runs for new deployments', error)
       }
 
-      try {
-        await syncRepositoryCodeDeliveries()
-      } catch (error) {
-        logger.error('❌ Repository code delivery sync failed:', error)
-      }
-
       const cleaned = await cleanupOldSyncJobs(50)
       if (cleaned > 0) {
         logger.info(`🧹 Cleaned up ${cleaned} old sync job records`)
@@ -287,11 +285,16 @@ function scheduleNextSync(delayMs: number): void {
   }, delayMs)
 }
 
-function scheduleNextRepositoryAssessmentSync(delayMs: number): void {
+function scheduleRepositorySync(
+  job: () => Promise<unknown>,
+  lockKey: number,
+  errorMessage: string,
+  delayMs: number,
+): void {
   setTimeout(() => {
-    withSyncClient(() => syncRepositoryCodeDeliveryAssessmentSnapshots(), REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY)
-      .catch((error) => logger.error('❌ Repository code delivery assessment snapshot sync failed:', error))
-      .finally(() => scheduleNextRepositoryAssessmentSync(REPOSITORY_ASSESSMENT_SYNC_INTERVAL_MS))
+    withSyncClient(job, lockKey)
+      .catch((error) => logger.error(errorMessage, error))
+      .finally(() => scheduleRepositorySync(job, lockKey, errorMessage, REPOSITORY_SYNC_INTERVAL_MS))
   }, delayMs)
 }
 
@@ -305,5 +308,16 @@ export function startPeriodicSync(): void {
   logger.info(`🚀 Starting periodic sync scheduler (interval: ${SYNC_INTERVAL_MS / 1000}s)`)
 
   scheduleNextSync(10_000)
-  scheduleNextRepositoryAssessmentSync(10_000)
+  scheduleRepositorySync(
+    syncRepositoryCodeDeliveryAssessmentSnapshots,
+    REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
+    '❌ Repository code delivery assessment snapshot sync failed:',
+    10_000,
+  )
+  scheduleRepositorySync(
+    syncRepositoryCodeDeliveries,
+    REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY,
+    '❌ Repository code delivery sync failed:',
+    10_000,
+  )
 }

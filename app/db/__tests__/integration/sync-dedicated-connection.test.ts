@@ -1,6 +1,10 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY, SYNC_ADVISORY_LOCK_KEY } from '~/db/connection.server'
+import {
+  REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
+  REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY,
+  SYNC_ADVISORY_LOCK_KEY,
+} from '~/db/connection.server'
 import { truncateAllTables } from './helpers'
 
 let pool: Pool
@@ -18,7 +22,7 @@ afterEach(async () => {
 })
 
 describe('withSyncClient advisory lock', () => {
-  it('allows repository assessments alongside main sync but excludes a second assessment session', async () => {
+  it('allows both repository jobs alongside main sync but excludes a second registration session', async () => {
     const { pool: appPool, withSyncClient } = await import('~/db/connection.server')
     const backendPid = async () => {
       const { rows } = await appPool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
@@ -27,21 +31,24 @@ describe('withSyncClient advisory lock', () => {
 
     const result = await withSyncClient(async () => {
       const mainPid = await backendPid()
-      const assessmentPid = await withSyncClient(async () => {
-        const concurrentAssessment = await withSyncClient(
-          async () => 'should-not-run',
-          REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
-        )
-        expect(concurrentAssessment).toBeNull()
-        return backendPid()
+      const repositoryPids = await withSyncClient(async () => {
+        const assessmentPid = await backendPid()
+        const registrationPid = await withSyncClient(async () => {
+          expect(
+            await withSyncClient(async () => 'should-not-run', REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY),
+          ).toBeNull()
+          return backendPid()
+        }, REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY)
+        return { assessmentPid, registrationPid }
       }, REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY)
       expect(await backendPid()).toBe(mainPid)
-      return { mainPid, assessmentPid }
+      return { mainPid, ...repositoryPids }
     })
 
     expect(result?.assessmentPid).toEqual(expect.any(Number))
-    expect(result?.assessmentPid).not.toBe(result?.mainPid)
-    await expect(withSyncClient(backendPid, REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY)).resolves.toEqual(
+    expect(result?.registrationPid).toEqual(expect.any(Number))
+    expect(new Set([result?.mainPid, result?.assessmentPid, result?.registrationPid]).size).toBe(3)
+    await expect(withSyncClient(backendPid, REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY)).resolves.toEqual(
       expect.any(Number),
     )
   })

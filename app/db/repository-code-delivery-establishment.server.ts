@@ -184,7 +184,10 @@ export async function getEstablishmentContext(deploymentId: number): Promise<Est
   }
 }
 
-export async function getDeploymentIdsAwaitingCodeDelivery(limit: number): Promise<number[]> {
+export async function getDeploymentIdsAwaitingCodeDelivery(
+  limit: number,
+  attemptedIds: number[] = [],
+): Promise<number[]> {
   const { rows } = await pool.query<{ id: number }>(
     `WITH watermarks AS (${repositoryNaisHistoryWatermarksSql})
      SELECT d.id
@@ -196,11 +199,12 @@ export async function getDeploymentIdsAwaitingCodeDelivery(limit: number): Promi
        AND (NOT ma.is_active OR d.created_at < ma.nais_history_complete_before)
        AND d.repository_code_delivery_id IS NULL
        AND d.commit_sha ~ '^[0-9a-fA-F]{40}$'
+       AND d.id <> ALL($2::int[])
        AND (u.deployment_id IS NULL
             OR (u.reason IN ('ancestry_unknown', 'source_unknown') AND u.updated_at < now() - interval '1 hour'))
      ORDER BY d.repository_id, d.created_at, d.id
      LIMIT $1`,
-    [limit],
+    [limit, attemptedIds],
   )
   return rows.map((row) => row.id)
 }
