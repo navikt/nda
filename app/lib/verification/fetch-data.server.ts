@@ -15,7 +15,7 @@ import {
   parseWorkflowRunUrl,
   type WorkflowRunResolution,
 } from '~/lib/github/git.server'
-import { logger } from '~/lib/logger.server'
+import { logger, runWithOperationStepLogContext } from '~/lib/logger.server'
 import { buildBranchMismatch } from './branch-mismatch'
 import { fetchCommitChecks, getCachedCommitChecks } from './fetch-data/commit-checks.server'
 import { fetchCommitsBetween } from './fetch-data/commits-between.server'
@@ -246,26 +246,55 @@ export async function fetchVerificationData(
       let lookup: Promise<WorkflowRunResolution> | undefined
       lookupWorkflowRun = () =>
         (lookup ??= (async () => {
-          const { resolution, status } = await getWorkflowRunLookup(owner, repo, triggerUrl)
+          const { resolution, status } = await runWithOperationStepLogContext(
+            { operation_step: 'lookup_workflow_run' },
+            () => getWorkflowRunLookup(owner, repo, triggerUrl),
+          )
           if (
             status !== 'unknown' ||
             (deployment.unavailable_workflow_url && deployment.unavailable_workflow_url !== triggerUrl)
           ) {
             const unavailableUrl = status === 'not_found' ? triggerUrl : null
-            try {
-              await pool.query(
-                `UPDATE deployments SET unavailable_workflow_url = $3
-                 WHERE id = $1 AND trigger_url = $2 AND unavailable_workflow_url IS DISTINCT FROM $3`,
-                [deploymentId, triggerUrl, unavailableUrl],
-              )
-            } catch (error) {
-              logger.warn('Could not save deployment workflow availability', { deployment_id: deploymentId, error })
-            }
+            await runWithOperationStepLogContext({ operation_step: 'persist_workflow_availability' }, async () => {
+              const details = {
+                deployment_id: deploymentId,
+                github_repo: `${owner}/${repo}`,
+                github_workflow_run_id: parsed.runId,
+              }
+              try {
+                const { rowCount } = await pool.query(
+                  `UPDATE deployments SET unavailable_workflow_url = $3
+                   WHERE id = $1 AND trigger_url = $2 AND unavailable_workflow_url IS DISTINCT FROM $3`,
+                  [deploymentId, triggerUrl, unavailableUrl],
+                )
+                if (status === 'not_found') {
+                  logger.info('Deployment workflow availability checked', {
+                    ...details,
+                    workflow_marker_outcome: rowCount ? 'saved' : 'unchanged',
+                  })
+                }
+              } catch {
+                logger.warn('Could not save deployment workflow availability', {
+                  ...details,
+                  workflow_marker_outcome: 'write_failed',
+                  stack_trace: new Error('Workflow availability write failed').stack,
+                })
+              }
+            })
           }
           return resolution
         })())
     }
   }
+
+  const fallbackLookupContext = {
+    operation_step: 'lookup_workflow_run',
+    workflow_marker_ineligible_reason: !deployment.workflow_may_have_expired
+      ? 'deployment_under_90_days'
+      : triggerUrl !== deployment.trigger_url
+        ? 'trigger_url_changed'
+        : 'trigger_url_not_in_repository',
+  } as const
 
   const detectedBranchName: string | undefined =
     deployedPr?.metadata.headBranch ??
@@ -273,16 +302,20 @@ export async function fetchVerificationData(
       ? workflowRun.branchName
       : lookupWorkflowRun
         ? (await lookupWorkflowRun()).branchName
-        : await getBranchFromWorkflowRun(owner, repo, triggerUrl)) ??
+        : await runWithOperationStepLogContext(fallbackLookupContext, () =>
+            getBranchFromWorkflowRun(owner, repo, triggerUrl),
+          )) ??
     undefined
 
-  const workflowTrigger = await fetchWorkflowTriggerConfig(
-    deploymentId,
-    owner,
-    repo,
-    triggerUrl,
-    workflowLookupSuppressed ? undefined : options,
-    workflowRun ?? lookupWorkflowRun,
+  const workflowTrigger = await runWithOperationStepLogContext(fallbackLookupContext, () =>
+    fetchWorkflowTriggerConfig(
+      deploymentId,
+      owner,
+      repo,
+      triggerUrl,
+      workflowLookupSuppressed ? undefined : options,
+      workflowRun ?? lookupWorkflowRun,
+    ),
   )
 
   const rawFirstCommitMessage = await resolveRawCommitMessage({

@@ -28,13 +28,28 @@ export interface DeploymentLogContext {
   deployment_source?: string
   deployment_source_id?: string | null
   slack_channel_id?: string | null
+  operation?: 'verify_deployment' | 'verify_sibling'
+  sibling_verification_role?: 'waiter' | 'blocking_candidate'
+}
+
+interface OperationStepLogContext {
+  operation_step: 'lookup_workflow_run' | 'persist_workflow_availability'
+  workflow_marker_ineligible_reason?:
+    | 'deployment_under_90_days'
+    | 'trigger_url_changed'
+    | 'trigger_url_not_in_repository'
 }
 
 const jobContextStorage = new AsyncLocalStorage<JobContext>()
 const deploymentLogContextStorage = new AsyncLocalStorage<DeploymentLogContext>()
+const operationStepLogContextStorage = new AsyncLocalStorage<OperationStepLogContext>()
 
 export function runWithDeploymentLogContext<T>(context: DeploymentLogContext, fn: () => Promise<T>): Promise<T> {
   return deploymentLogContextStorage.run(context, fn)
+}
+
+export function runWithOperationStepLogContext<T>(context: OperationStepLogContext, fn: () => Promise<T>): Promise<T> {
+  return operationStepLogContextStorage.run(context, fn)
 }
 
 export function runWithJobContext<T>(
@@ -159,8 +174,9 @@ export async function fetchWithLogging(
 
 function writeLog(level: 'info' | 'warn' | 'error' | 'debug', message: string, details?: Record<string, unknown>) {
   const deployment = deploymentLogContextStorage.getStore()
-  winstonLogger[level](message, { trace_id: getTraceId(), ...details, ...getJobMeta(), ...deployment })
-  logToDb(level, message, deployment ? { ...details, ...deployment } : details)
+  const step = operationStepLogContextStorage.getStore()
+  winstonLogger[level](message, { trace_id: getTraceId(), ...details, ...getJobMeta(), ...deployment, ...step })
+  logToDb(level, message, deployment || step ? { ...details, ...deployment, ...step } : details)
 }
 
 export const logger = {
