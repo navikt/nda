@@ -51,6 +51,35 @@ describe('Apply check log repository identity', () => {
     logSyncJobMessage.mockResolvedValue(undefined)
   })
 
+  it.each(['github_pr_data', 'commit_checks_data'])(
+    'does not look up or mark skipped job logs in %s, but still caches logs from cancelled jobs',
+    async (column) => {
+      query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+        rows: [
+          deployment({
+            github_pr_data: null,
+            [column]: {
+              checks: [
+                { id: 49, name: 'deploy', status: 'completed', conclusion: 'skipped' },
+                { id: 50, name: 'build', status: 'completed', conclusion: 'cancelled' },
+              ],
+            },
+          }),
+        ],
+      })
+
+      const result = await cacheCheckLogs(7)
+
+      expect(result.cached).toBe(1)
+      expect(result.diagnostics.skippedByConclusion).toBe(1)
+      expect(logExists).toHaveBeenCalledExactlyOnceWith('navikt', 'reused-name', 50)
+      expect(download).toHaveBeenCalledExactlyOnceWith({ owner: 'navikt', repo: 'renamed-repository', job_id: 50 })
+      expect(uploadLog).toHaveBeenCalledExactlyOnceWith('navikt', 'reused-name', 50, 'build output')
+      expect(query).toHaveBeenCalledTimes(3)
+      expect(query).toHaveBeenLastCalledWith(expect.stringContaining(`SET ${column} = jsonb_set`), [10, 50])
+    },
+  )
+
   it('correlates the GitHub 404 and cache outcome with the deployment and check from the snapshot', async () => {
     const completedAt = '2026-12-27T12:30:00Z'
     query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({

@@ -160,6 +160,38 @@ describe('DeploymentDetail story baseline characterization', () => {
     expect(html).toContain('Kubernetes Resources')
   })
 
+  it.each(['skipped', 'cancelled'])('shows the appropriate log controls for a %s check marked cached', (conclusion) => {
+    const loaderData = Approved.args.loaderData
+    const snapshot = loaderData?.deployment.commit_checks_data
+    const check = snapshot?.checks[0]
+    if (!loaderData || !snapshot || !check) throw new Error('Approved story must include a commit check')
+
+    const html = renderToStaticMarkup(
+      <Approved
+        loaderData={{
+          ...loaderData,
+          deployment: {
+            ...loaderData.deployment,
+            commit_checks_data: { ...snapshot, checks: [{ ...check, conclusion, log_cached: true }] },
+          },
+        }}
+      />,
+    )
+
+    expect(html).toContain('href="https://github.com/navikt/pensjon-pen/runs/777"')
+    expect(html).toContain('href="https://github.com/navikt/pensjon-pen/runs/777?check_suite_focus=true"')
+    if (conclusion === 'skipped') {
+      expect(html).toContain('Sjekken ble hoppet over og har ingen logg.')
+      expect(html).not.toContain('Logg lagret')
+      expect(html).not.toContain('Vis logg')
+      expect(html).not.toContain('Last ned')
+    } else {
+      expect(html).toContain('Logg lagret')
+      expect(html).toContain('Vis logg')
+      expect(html).toContain('Last ned')
+    }
+  })
+
   it('NotApproved story keeps real non-approved warnings and follow-up actions', () => {
     const html = renderToStaticMarkup(<NotApproved />)
 

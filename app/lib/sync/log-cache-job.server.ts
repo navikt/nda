@@ -36,6 +36,7 @@ export async function cacheCheckLogsWithLock(
           uten_id: d.skippedNoId,
           uten_repo: d.skippedNoRepo,
           ikke_fullført: d.skippedNotCompleted,
+          hoppet_over: d.skippedByConclusion,
         })
       }
     }

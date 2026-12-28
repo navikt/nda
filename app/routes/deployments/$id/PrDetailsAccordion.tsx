@@ -177,7 +177,7 @@ export function PrDetailsAccordion({
                         </ExternalLink>
                       )}
 
-                      {check.log_cached && (
+                      {check.log_cached && check.conclusion !== 'skipped' && (
                         <Tag variant="info" size="small">
                           Logg lagret
                         </Tag>
