@@ -305,6 +305,23 @@ sum by (area) (
 {app="nda"} | json | trace_id="abc123"
 ```
 
+### NDA-målinger i Grafana
+
+NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, team, applikasjon eller repository. Tallene leses fra PostgreSQL ved oppstart og deretter omtrent hvert femte minutt.
+
+| Måling | Betydning |
+| --- | --- |
+| `nda_monitored_applications` | Aktive registreringer av applikasjoner. Samme applikasjon i to miljøer teller to ganger. |
+| `nda_repository_code_deliveries` | Alle registrerte kodeleveranser, også de som ennå ikke er lagt i nedlastingskøen. |
+| `nda_repository_snapshots_completed` | Kodeleveranser med ferdig nedlasting for gjeldende vurderingsversjon. |
+| `nda_repository_snapshots_permanently_failed` | Kodeleveranser som mangler gjeldende data og der nedlastingen har feilet permanent. |
+| `nda_repository_deployments_without_code_delivery` | Deployments med kjent repository-ID, men uten kobling til en kodeleveranse, også når koblingen ikke kan opprettes automatisk. |
+| `nda_monitoring_snapshot_timestamp_seconds` | Tidspunkt for siste vellykkede oppdatering. Ved feil beholdes forrige verdi og tidsstempel. |
+
+Nedlastingsfremdrift er `100 × fullførte / registrerte`. Vis ingen prosent når antallet registrerte er null. Dette er bare et estimat for kjente kodeleveranser: se også på manglende koblinger. Deployments uten repository-ID inngår ikke i dette koblingstallet.
+
+Filtrer på riktig NDA-instansmiljø i Grafana. Prod-replikaene leser samme database, så ikke bruk `sum` på tvers av podene. Bruk for eksempel `max` per måling for en enkel oversikt, og bruk tidsstempelet til å sjekke om tallene er ferske. Replikaene kan vise litt ulike tall mellom oppdateringene.
+
 ## 📚 Database Schema
 
 Database schema is managed with migrations in `app/db/migrations/`. See [Migration README](app/db/migrations/README.md) for details.
