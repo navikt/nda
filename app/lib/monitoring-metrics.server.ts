@@ -28,6 +28,9 @@ export function startMonitoringMetrics(): void {
   const monitoredApplications = meter.createObservableGauge('nda_monitored_applications', {
     description: 'Active monitored Nais applications, counted per team, environment and application',
   })
+  const registeredDeployments = meter.createObservableGauge('nda_registered_deployments', {
+    description: 'All deployments currently registered in NDA, counted once per deployment',
+  })
   const repositoryCodeDeliveries = meter.createObservableGauge('nda_repository_code_deliveries', {
     description: 'Registered repository code deliveries',
   })
@@ -80,6 +83,7 @@ export function startMonitoringMetrics(): void {
       if (snapshot) {
         const { value: counts, timestamp } = snapshot
         result.observe(monitoredApplications, counts.monitoredApplications)
+        result.observe(registeredDeployments, counts.registeredDeployments)
         result.observe(repositoryCodeDeliveries, counts.repositoryCodeDeliveries)
         result.observe(repositorySnapshotsCompleted, counts.repositorySnapshotsCompleted)
         result.observe(repositorySnapshotsPermanentlyFailed, counts.repositorySnapshotsPermanentlyFailed)
@@ -96,6 +100,7 @@ export function startMonitoringMetrics(): void {
     },
     [
       monitoredApplications,
+      registeredDeployments,
       repositoryCodeDeliveries,
       repositorySnapshotsCompleted,
       repositorySnapshotsPermanentlyFailed,

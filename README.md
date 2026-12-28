@@ -312,6 +312,7 @@ NDA sender globale målinger via OpenTelemetry, uten egne labels for seksjon, te
 | Måling | Betydning |
 | --- | --- |
 | `nda_monitored_applications` | Aktive registreringer av applikasjoner. Samme applikasjon i to miljøer teller to ganger. |
+| `nda_registered_deployments` | Alle deployments som er registrert i NDA, uavhengig av revisjonsår, godkjenning og repositorykobling. Hver deployment telles én gang, også når flere deler en kodeleveranse. |
 | `nda_repository_code_deliveries` | Alle registrerte kodeleveranser, også de som ennå ikke er lagt i nedlastingskøen. |
 | `nda_repository_snapshots_completed` | Kodeleveranser med ferdig nedlasting for gjeldende vurderingsversjon. |
 | `nda_repository_snapshots_permanently_failed` | Kodeleveranser som mangler gjeldende data og der nedlastingen har feilet permanent. |
