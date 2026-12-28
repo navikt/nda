@@ -78,8 +78,7 @@ async function markUnresolved(deploymentId: number, reason: string, resolved = f
 
 describe('repository code delivery overview', () => {
   it('returns per-delivery assessment sync status and progress', async () => {
-    const repositoryId = await createRepository('1014')
-    await pool.query(`UPDATE repositories SET code_delivery_tracking_since = now() WHERE id = $1`, [repositoryId])
+    const repositoryId = await createRepository('1014', false)
     const delivery = await createRepositoryCodeDelivery({
       repositoryId,
       baseSha: SHA_1,
@@ -124,7 +123,6 @@ describe('repository code delivery overview', () => {
 
   it('keeps partial progress visible in the data after a rate-limited first attempt', async () => {
     const repositoryId = await createRepository('1014')
-    await pool.query(`UPDATE repositories SET code_delivery_tracking_since = now() WHERE id = $1`, [repositoryId])
     const delivery = await createRepositoryCodeDelivery({ repositoryId, baseSha: SHA_1, headSha: SHA_2 })
     await pool.query(
       `INSERT INTO repository_code_delivery_assessment_sync
@@ -1372,14 +1370,10 @@ describe('repository code delivery overview', () => {
     })
   })
 
-  it('does not count deployments as awaiting assessment while tracking is disabled', async () => {
-    const repositoryId = await createRepository('1005')
+  it('counts deployments as awaiting assessment independent of legacy tracking settings', async () => {
+    const repositoryId = await createRepository('1005', false)
     await createDeployment('app-a', repositoryId, SHA_1)
     expect((await getRepositoryCodeDeliveryOverview(repositoryId)).awaitingDeploymentCount).toBe(1)
-
-    await pool.query('UPDATE repositories SET code_delivery_tracking = false WHERE id = $1', [repositoryId])
-
-    expect((await getRepositoryCodeDeliveryOverview(repositoryId)).awaitingDeploymentCount).toBe(0)
   })
 
   it('lists deliveries newest first with anchor flag, deployment count and distinct apps', async () => {

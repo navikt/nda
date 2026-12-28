@@ -9,14 +9,10 @@ const markRepositoryCodeDeliveryAssessmentSyncCompleted = vi.fn()
 const markRepositoryCodeDeliveryAssessmentSyncFailed = vi.fn()
 const getGitHubRateLimitRemaining = vi.fn()
 const ingestRepositoryDeliveryAssessmentSnapshots = vi.fn()
-const getRepositoryIdsWithCodeDeliveryTracking = vi.fn()
-const backfillEligibleWorkflowRunRepositoryIds = vi.fn()
+const backfillWorkflowRunRepositoryIdsForCodeDeliveries = vi.fn()
 
-vi.mock('~/db/repositories.server', () => ({
-  getRepositoryIdsWithCodeDeliveryTracking: () => getRepositoryIdsWithCodeDeliveryTracking(),
-}))
 vi.mock('~/db/workflow-run-repository-backfill-coverage.server', () => ({
-  backfillEligibleWorkflowRunRepositoryIds: (...args: unknown[]) => backfillEligibleWorkflowRunRepositoryIds(...args),
+  backfillWorkflowRunRepositoryIdsForCodeDeliveries: () => backfillWorkflowRunRepositoryIdsForCodeDeliveries(),
 }))
 
 vi.mock('~/db/repository-code-delivery-establishment.server', () => ({
@@ -65,14 +61,13 @@ describe('syncRepositoryCodeDeliveries', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     getGitHubRateLimitRemaining.mockReturnValue(null)
-    getRepositoryIdsWithCodeDeliveryTracking.mockResolvedValue([])
+    backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockResolvedValue(0)
   })
 
-  it('backfills tracked repositories before reading deployments awaiting registration', async () => {
-    getRepositoryIdsWithCodeDeliveryTracking.mockResolvedValue([5, 9])
-    backfillEligibleWorkflowRunRepositoryIds.mockResolvedValue(1)
+  it('backfills repository IDs once before reading deployments awaiting registration', async () => {
+    backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockResolvedValue(1)
     getDeploymentIdsAwaitingCodeDelivery.mockImplementation(async () => {
-      expect(backfillEligibleWorkflowRunRepositoryIds.mock.calls).toEqual([[5], [9]])
+      expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries).toHaveBeenCalledTimes(1)
       return [3]
     })
     evaluateEstablishmentGrounds.mockResolvedValue(GROUNDS)
@@ -82,8 +77,7 @@ describe('syncRepositoryCodeDeliveries', () => {
   })
 
   it('does not register deliveries if repository backfill fails', async () => {
-    getRepositoryIdsWithCodeDeliveryTracking.mockResolvedValue([5])
-    backfillEligibleWorkflowRunRepositoryIds.mockRejectedValue(new Error('backfill failed'))
+    backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockRejectedValue(new Error('backfill failed'))
 
     await expect(syncRepositoryCodeDeliveries()).rejects.toThrow('backfill failed')
     expect(getDeploymentIdsAwaitingCodeDelivery).not.toHaveBeenCalled()
@@ -104,7 +98,7 @@ describe('syncRepositoryCodeDeliveries', () => {
 
     await syncRepositoryCodeDeliveries()
 
-    expect(getRepositoryIdsWithCodeDeliveryTracking).not.toHaveBeenCalled()
+    expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries).not.toHaveBeenCalled()
     expect(getDeploymentIdsAwaitingCodeDelivery).not.toHaveBeenCalled()
   })
 

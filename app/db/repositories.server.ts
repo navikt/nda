@@ -18,8 +18,6 @@ export interface Repository {
   implicit_approval_mode: ImplicitApprovalMode
   default_branch: string | null
   default_branch_synced_at: Date | null
-  code_delivery_tracking: boolean
-  code_delivery_tracking_since: Date | null
 }
 
 export interface AffectedApp {
@@ -99,13 +97,6 @@ export async function getAllAppsLinkedToRepositoryId(repositoryId: number): Prom
 export async function getRepositoryById(repositoryId: number): Promise<Repository | null> {
   const { rows } = await pool.query<Repository>(`SELECT * FROM repositories WHERE id = $1`, [repositoryId])
   return rows[0] ?? null
-}
-
-export async function getRepositoryIdsWithCodeDeliveryTracking(): Promise<number[]> {
-  const { rows } = await pool.query<{ id: number }>(
-    'SELECT id FROM repositories WHERE code_delivery_tracking = true ORDER BY id',
-  )
-  return rows.map(({ id }) => id)
 }
 
 export async function getRepositoryIdByGithubRepoId(githubRepoId: string): Promise<number | null> {
@@ -432,7 +423,6 @@ export interface RepositorySettingsPatch {
   auditStartYear?: number | null
   implicitApprovalMode?: ImplicitApprovalMode
   defaultBranch?: string | null
-  codeDeliveryTracking?: boolean
 }
 
 export type UpdateRepositorySettingsResult =
@@ -615,38 +605,6 @@ async function applyRepositorySettingsPatch(
       [patch.defaultBranch, targetAppIds],
     )
     changedKeys.push(REPOSITORY_SETTING_KEYS.DEFAULT_BRANCH)
-  }
-
-  if (patch.codeDeliveryTracking !== undefined && patch.codeDeliveryTracking !== repository.code_delivery_tracking) {
-    await client.query(`UPDATE repositories SET code_delivery_tracking = $1, updated_at = now() WHERE id = $2`, [
-      patch.codeDeliveryTracking,
-      repository.id,
-    ])
-    if (patch.codeDeliveryTracking) {
-      await client.query(
-        `INSERT INTO repository_code_delivery_assessment_sync (delivery_id)
-         SELECT delivery.id
-         FROM repository_code_deliveries delivery
-         JOIN repositories repository ON repository.id = delivery.repository_id
-         WHERE repository.id = $1
-           AND repository.code_delivery_tracking_since IS NOT NULL
-         ON CONFLICT (delivery_id) DO NOTHING`,
-        [repository.id],
-      )
-    }
-    await recordRepoConfigAuditLog(
-      {
-        repositoryId: repository.id,
-        settingKey: REPOSITORY_SETTING_KEYS.CODE_DELIVERY_TRACKING,
-        oldValue: { code_delivery_tracking: repository.code_delivery_tracking },
-        newValue: { code_delivery_tracking: patch.codeDeliveryTracking },
-        changedByNavIdent,
-        changedByName,
-        changeReason,
-      },
-      client,
-    )
-    changedKeys.push(REPOSITORY_SETTING_KEYS.CODE_DELIVERY_TRACKING)
   }
 
   const { rows: affectedApps } = await client.query<AffectedApp>(

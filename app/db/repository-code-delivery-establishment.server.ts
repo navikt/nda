@@ -19,7 +19,7 @@ export type EstablishmentGrounds =
   | { confirmed: true; baseSha: string | null; headSha: string }
   | { confirmed: false; reason: UnresolvedReason; headSha: string }
 
-type SkippedReason = 'tracking_disabled' | 'missing_repository' | 'missing_commit_sha'
+type SkippedReason = 'missing_repository' | 'missing_commit_sha'
 
 export type EstablishmentOutcome =
   | { outcome: 'skipped'; reason: SkippedReason }
@@ -52,12 +52,6 @@ export async function establishCodeDeliveryForDeployment(
     if (repositoryId === null) return { outcome: 'skipped', reason: 'missing_repository' }
 
     await lockRepositoryCodeDeliveries(client, repositoryId)
-
-    const { rows: trackingRows } = await client.query<{ code_delivery_tracking: boolean }>(
-      `SELECT code_delivery_tracking FROM repositories WHERE id = $1`,
-      [repositoryId],
-    )
-    if (!trackingRows[0]?.code_delivery_tracking) return { outcome: 'skipped', reason: 'tracking_disabled' }
 
     const { rows: deployments } = await client.query<DeploymentRow>(
       `SELECT repository_id, commit_sha, repository_code_delivery_id
@@ -143,7 +137,7 @@ export async function getEstablishmentContext(deploymentId: number): Promise<Est
                     WHERE c.repository_id = d.repository_id AND lower(c.head_sha) = lower(d.commit_sha)) AS head_has_delivery
      FROM deployments d
      JOIN repositories r ON r.id = d.repository_id
-     WHERE d.id = $1 AND r.code_delivery_tracking = true`,
+     WHERE d.id = $1`,
     [deploymentId],
   )
   const row = rows[0]
@@ -164,10 +158,9 @@ export async function getDeploymentIdsAwaitingCodeDelivery(limit: number): Promi
   const { rows } = await pool.query<{ id: number }>(
     `SELECT d.id
      FROM deployments d
-     JOIN repositories r ON r.id = d.repository_id
      JOIN monitored_applications ma ON ma.id = d.monitored_app_id
      LEFT JOIN repository_code_delivery_unresolved u ON u.deployment_id = d.id AND u.resolved_at IS NULL
-     WHERE r.code_delivery_tracking = true
+     WHERE d.repository_id IS NOT NULL
        AND d.repository_code_delivery_id IS NULL
        AND d.commit_sha ~ '^[0-9a-fA-F]{40}$'
        AND (u.deployment_id IS NULL

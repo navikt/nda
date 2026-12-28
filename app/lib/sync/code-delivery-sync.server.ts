@@ -1,4 +1,3 @@
-import { getRepositoryIdsWithCodeDeliveryTracking } from '~/db/repositories.server'
 import {
   claimRepositoryCodeDeliveryAssessmentSyncCandidates,
   deferRepositoryCodeDeliveryAssessmentSync,
@@ -11,7 +10,7 @@ import {
   establishCodeDeliveryForDeployment,
   getDeploymentIdsAwaitingCodeDelivery,
 } from '~/db/repository-code-delivery-establishment.server'
-import { backfillEligibleWorkflowRunRepositoryIds } from '~/db/workflow-run-repository-backfill-coverage.server'
+import { backfillWorkflowRunRepositoryIdsForCodeDeliveries } from '~/db/workflow-run-repository-backfill-coverage.server'
 import { GITHUB_RATE_LIMIT_SAFETY_BUFFER, getGitHubRateLimitRemaining } from '~/lib/github'
 import { logger } from '~/lib/logger.server'
 import {
@@ -44,12 +43,9 @@ export async function syncRepositoryCodeDeliveries(
     return counts
   }
 
-  const repositoryIds = await getRepositoryIdsWithCodeDeliveryTracking()
-  for (const repositoryId of repositoryIds) {
-    const updated = await backfillEligibleWorkflowRunRepositoryIds(repositoryId)
-    if (updated > 0) {
-      logger.info('Repository IDs backfilled before code delivery registration', { repositoryId, updated })
-    }
+  const updated = await backfillWorkflowRunRepositoryIdsForCodeDeliveries()
+  if (updated > 0) {
+    logger.info('Repository IDs backfilled before code delivery registration', { updated })
   }
   const deploymentIds = await getDeploymentIdsAwaitingCodeDelivery(limit)
 

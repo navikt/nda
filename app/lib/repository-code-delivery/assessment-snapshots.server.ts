@@ -149,12 +149,11 @@ async function getDeliveryAssessmentContext(deliveryId: number): Promise<Deliver
             delivery.head_sha AS "headSha"
      FROM repository_code_deliveries delivery
      JOIN repositories repository ON repository.id = delivery.repository_id
-     WHERE delivery.id = $1
-       AND repository.code_delivery_tracking = true`,
+     WHERE delivery.id = $1`,
     [deliveryId],
   )
   const context = rows[0]
-  if (!context) throw new Error(`Tracked code delivery ${deliveryId} was not found`)
+  if (!context) throw new Error(`Code delivery ${deliveryId} was not found`)
   return { ...context, githubRepoId: Number(context.githubRepoId) }
 }
 

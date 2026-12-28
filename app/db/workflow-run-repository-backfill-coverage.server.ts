@@ -382,12 +382,12 @@ export async function getWorkflowRunRepositoryBackfillPreview(
   }))
 }
 
-export async function backfillEligibleWorkflowRunRepositoryIds(repositoryId: number): Promise<number> {
+async function backfillWorkflowRunRepositoryIds(scopeCondition: string, parameters: number[]): Promise<number> {
   const { rows } = await pool.query<{ updated: number }>(
-    `${classifiedDeploymentsCte('r.id = $1')},
+    `${classifiedDeploymentsCte(scopeCondition)},
      updated_deployments AS (
        UPDATE deployments d
-       SET repository_id = $1
+       SET repository_id = c.repository_id
        FROM classified c
        WHERE d.id = c.deployment_id
          AND d.repository_id IS NULL
@@ -395,8 +395,16 @@ export async function backfillEligibleWorkflowRunRepositoryIds(repositoryId: num
        RETURNING d.id
      )
      SELECT count(*)::int AS updated FROM updated_deployments`,
-    [repositoryId],
+    parameters,
   )
 
   return rows[0]?.updated ?? 0
+}
+
+export function backfillEligibleWorkflowRunRepositoryIds(repositoryId: number): Promise<number> {
+  return backfillWorkflowRunRepositoryIds('r.id = $1', [repositoryId])
+}
+
+export function backfillWorkflowRunRepositoryIdsForCodeDeliveries(): Promise<number> {
+  return backfillWorkflowRunRepositoryIds("d.trigger_url IS NOT NULL AND d.commit_sha ~ '^[0-9a-fA-F]{40}$'", [])
 }

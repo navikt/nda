@@ -37,7 +37,6 @@ async function createDelivery(): Promise<number> {
     githubRepoName: 'repo',
     defaultBranch: 'main',
   })
-  await pool.query('UPDATE repositories SET code_delivery_tracking = true WHERE id = $1', [repositoryId])
   const { rows } = await pool.query<{ id: number }>(
     `INSERT INTO repository_code_deliveries (repository_id, base_sha, head_sha)
      VALUES ($1, $2, $3)
@@ -148,15 +147,8 @@ describe('repository code delivery assessment sync queue', () => {
     expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([])
   })
 
-  it('reconciles old-pod deliveries and keeps per-delivery progress across rate-limit deferrals', async () => {
+  it('queues deliveries without a legacy tracking start date and keeps progress across rate-limit deferrals', async () => {
     const deliveryId = await createDelivery()
-    const repositoryId = await pool.query<{ repository_id: number }>(
-      'SELECT repository_id FROM repository_code_deliveries WHERE id = $1',
-      [deliveryId],
-    )
-    await pool.query("UPDATE repositories SET code_delivery_tracking_since = now() + interval '1 day' WHERE id = $1", [
-      repositoryId.rows[0].repository_id,
-    ])
 
     expect(await claimRepositoryCodeDeliveryAssessmentSyncCandidates(1)).toEqual([
       expect.objectContaining({ deliveryId }),
