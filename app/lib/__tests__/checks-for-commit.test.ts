@@ -22,7 +22,31 @@ vi.mock('~/lib/logger.server', () => ({
   },
 }))
 
-import { getChecksForCommit } from '~/lib/github/pr/checks.server'
+import { getGitHubClient } from '~/lib/github/client.server'
+import { getChecksForCommit, listCheckRunsForRef } from '~/lib/github/pr/checks.server'
+
+it('uses the normal paginator with all reruns and stops before another page when budget runs out', async () => {
+  const beforePage = vi
+    .fn()
+    .mockImplementationOnce(() => {})
+    .mockImplementationOnce(() => {
+      throw new Error('reserve reached')
+    })
+  mockPaginate.mockImplementationOnce(async (_route, _params, map) => {
+    map({ headers: { link: '<https://api.github.com/next>; rel="next"' }, data: [{ id: 1 }] })
+    throw new Error('unexpected next page')
+  })
+
+  await expect(
+    listCheckRunsForRef(getGitHubClient(), 'navikt', 'nda', 'deployed', { filter: 'all', beforePage }),
+  ).rejects.toThrow('reserve reached')
+  expect(mockPaginate).toHaveBeenCalledWith(
+    mockListForRef,
+    { owner: 'navikt', repo: 'nda', ref: 'deployed', per_page: 100, filter: 'all' },
+    expect.any(Function),
+  )
+  expect(beforePage).toHaveBeenCalledTimes(2)
+})
 
 describe('getChecksForCommit', () => {
   beforeEach(() => {

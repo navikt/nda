@@ -36,6 +36,12 @@ Eksisterende compare-rader fra før rådataarkivet ble innført mangler en tilsv
 
 ## Rådataarkiv for checks-data
 
+NDA arkiverer check runs for deploymentrader som registreres etter utrulling, også ved førstegangsimport av eldre leveranser. Innhentingen bruker samme GitHub-klient, paginering og rådatatabell som appflyten, men ber om alle tilgjengelige check runs for den deployede SHA-en uten filtrering på check suite, PR-head som reserve eller annotasjoner. Deployments venter på bekreftet repository-ID og full SHA.
+
+Et fullstendig, ikke-tomt arkivsnapshot for samme repository-ID og SHA kan gjenbrukes hvis det ble hentet etter deploymenttidspunktet. Ellers henter jobben fra GitHub. Flere deployments kan dele samme snapshot. Tomme svar og pågående checks hentes på nytt opptil henholdsvis 2 og 24 observasjoner. Et tomt svar betyr ikke at ingen checks har kjørt. Arkivjobben venter når det er 5 000 eller færre GitHub REST-kall igjen.
+
+Arkivsnapshots merkes med `deployment_archive` i `github_checks_raw_snapshots`. De beholdes ved ordinær opprydding og brukes ikke i appflytens oppslag. Dermed beholdes den eksisterende godkjennings- og visningsoppførselen.
+
 Check runs følger nå det samme rådata-mønsteret, i egen tabell `github_checks_raw_snapshots`: hver checks-henting (`fetchCommitChecks()`) lagrer én append-only rad med resultatet fra `checks.listForRef` pluss eventuelle `listAnnotations`-oppslag, sammen med `github_repo_id`, `sha`, `check_suite_id` og et `is_definitive`-flagg. I motsetning til PR- og compare-rådata er check-status **ikke** stabil før den er ferdig — GitHub kan levere en `in_progress`/`queued`-status som senere endres til `completed`. `is_definitive` settes kun `true` når alle check runs har `status: 'completed'` (eller ingen finnes), analogt med `isChecksResultDefinitive()`.
 
 `getLatestDefinitiveChecksRawSnapshot()` ([`app/db/github-data/checks-raw-snapshots.server.ts`](../app/db/github-data/checks-raw-snapshots.server.ts)) tar `(owner, repo, sha, check_suite_id)` som input — ikke `github_repo_id` direkte. Den finner først den nyeste `github_repo_id`-generasjonen for denne kombinasjonen (NULL-trygg sammenligning for `check_suite_id`), og henter deretter den nyeste raden **innenfor** den generasjonen, før den sjekker om denne konkrete raden er definitiv. En eldre definitiv rad returneres aldri bare fordi en nyere, fortsatt pågående rad finnes for samme repo-generasjon. Er den nyeste raden ikke definitiv, returneres `null`, og systemet må hente på nytt fra GitHub.

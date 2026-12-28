@@ -6,7 +6,7 @@ export const CHECKS_SNAPSHOT_SCHEMA_VERSION = 1
 export type RawCheckAnnotation = RestEndpointMethodTypes['checks']['listAnnotations']['response']['data'][number]
 
 export type RawCheckRun = RestEndpointMethodTypes['checks']['listForRef']['response']['data']['check_runs'][number] & {
-  annotations: RawCheckAnnotation[] | null
+  annotations?: RawCheckAnnotation[] | null
   annotationsFetchFailed?: boolean
 }
 

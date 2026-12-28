@@ -18,6 +18,43 @@ export type CheckRun = GitHubPRData['checks'][number]
 
 type OctokitClient = ReturnType<typeof getGitHubClient>
 
+function trackChecksApiVersion(
+  owner: string,
+  repo: string,
+  ref: string,
+  headers: Record<string, unknown>,
+  current: ApiVersionMetadata | null,
+) {
+  const version = captureApiVersionMetadata(headers, current)
+  if (version.apiDeprecatedAt || version.apiSunsetAt) {
+    logger.warn(
+      `GitHub API version ${version.apiVersion} used for checks on ${owner}/${repo}@${ref} is closing down (deprecation=${version.apiDeprecatedAt}, sunset=${version.apiSunsetAt})`,
+    )
+  }
+  return version
+}
+
+export async function listCheckRunsForRef(
+  client: OctokitClient,
+  owner: string,
+  repo: string,
+  ref: string,
+  options?: { filter: 'all'; beforePage: () => void },
+) {
+  let apiVersion: ApiVersionMetadata = { apiVersion: 'unknown', apiDeprecatedAt: null, apiSunsetAt: null }
+  options?.beforePage()
+  const checkRuns: RawCheckRun[] = await client.paginate(
+    client.checks.listForRef,
+    { owner, repo, ref, per_page: 100, ...(options && { filter: options.filter }) },
+    (page) => {
+      apiVersion = trackChecksApiVersion(owner, repo, ref, page.headers, apiVersion)
+      if (page.headers.link?.includes('rel="next"')) options?.beforePage()
+      return page.data
+    },
+  )
+  return { checkRuns, apiVersion }
+}
+
 function filterCheckRunsByCheckSuite<T extends { check_suite: { id: number } | null }>(
   checkRuns: T[],
   checkSuiteId: number | null | undefined,
@@ -50,28 +87,16 @@ async function fetchChecksForRefs(
   effectiveCheckSuiteId: number | null
 }> {
   const rawCheckRuns: RawCheckRun[] = []
-  let apiVersion: ApiVersionMetadata = { apiVersion: 'unknown', apiDeprecatedAt: null, apiSunsetAt: null }
-
-  const trackApiVersionMetadata = (headers: Record<string, unknown>): void => {
-    apiVersion = captureApiVersionMetadata(headers, apiVersion)
-    if (apiVersion.apiDeprecatedAt || apiVersion.apiSunsetAt) {
-      logger.warn(
-        `GitHub API version ${apiVersion.apiVersion} used for checks on ${owner}/${repo}@${ref} is closing down (deprecation=${apiVersion.apiDeprecatedAt}, sunset=${apiVersion.apiSunsetAt})`,
-      )
-    }
-  }
-
-  const checkRunsWithAnnotations = await client.paginate(
-    client.checks.listForRef,
-    { owner, repo, ref, per_page: 100 },
-    (response) => {
-      trackApiVersionMetadata(response.headers)
-      return response.data
-    },
+  const { checkRuns: listedCheckRuns, apiVersion: checksApiVersion } = await listCheckRunsForRef(
+    client,
+    owner,
+    repo,
+    ref,
   )
+  let apiVersion = checksApiVersion
 
   const { checkRuns: checkRunsToProcess, effectiveCheckSuiteId } = filterCheckRunsByCheckSuite(
-    checkRunsWithAnnotations,
+    listedCheckRuns,
     checkSuiteId,
     owner,
     repo,
@@ -97,7 +122,7 @@ async function fetchChecksForRefs(
                 client.checks.listAnnotations,
                 { owner, repo, check_run_id: check.id, per_page: 100 },
                 (response) => {
-                  trackApiVersionMetadata(response.headers)
+                  apiVersion = trackChecksApiVersion(owner, repo, ref, response.headers, apiVersion)
                   return response.data
                 },
               )

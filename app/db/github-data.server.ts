@@ -332,6 +332,7 @@ interface SnapshotTableSpec {
   tableName: string
   partitionColumns: string
   resultKey: string
+  eligibleForCleanup?: string
 }
 
 const SNAPSHOT_TABLE_SPECS: SnapshotTableSpec[] = [
@@ -349,6 +350,7 @@ const SNAPSHOT_TABLE_SPECS: SnapshotTableSpec[] = [
     tableName: 'github_checks_raw_snapshots',
     partitionColumns: 'github_repo_id, sha, check_suite_id',
     resultKey: 'checksRawSnapshotsDeleted',
+    eligibleForCleanup: 'NOT deployment_archive',
   },
   {
     tableName: 'github_workflow_runs_raw_snapshots',
@@ -416,8 +418,7 @@ function isTransientDbError(error: unknown): boolean {
 }
 
 async function deleteOldSnapshotsBatched(
-  tableName: string,
-  partitionColumns: string,
+  { tableName, partitionColumns, eligibleForCleanup }: SnapshotTableSpec,
   keepCount: number,
   olderThanDays: number,
   batchSize: number,
@@ -449,6 +450,7 @@ async function deleteOldSnapshotsBatched(
            ) as rn
            FROM ${tableName}
            WHERE fetched_at < NOW() - INTERVAL '${olderThanDays} days'
+             ${eligibleForCleanup ? `AND ${eligibleForCleanup}` : ''}
          ) ranked
          WHERE rn > $1
          LIMIT $2`,
@@ -581,8 +583,7 @@ async function cleanupOldSnapshotsInternal(options?: SnapshotCleanupOptions): Pr
       continue
     }
     const deletedForTable = await deleteOldSnapshotsBatched(
-      spec.tableName,
-      spec.partitionColumns,
+      spec,
       keepCount,
       olderThanDays,
       batchSize,

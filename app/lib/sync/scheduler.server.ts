@@ -9,6 +9,7 @@ import {
   syncRepositoryCodeDeliveries,
   syncRepositoryCodeDeliveryAssessmentSnapshots,
 } from './code-delivery-sync.server'
+import { archiveChecksForNewDeployments } from './deployment-checks-archive.server'
 import { CHECKS_REVERIFY_LIMIT_PER_APP, reverifyPendingChecks, verifyDeploymentsFourEyes } from './github-verify.server'
 import { cacheCheckLogsWithLock } from './log-cache-job.server'
 import { syncNaisApplyActivityFromNais, syncNewDeploymentsFromNais } from './nais-sync.server'
@@ -216,6 +217,12 @@ export async function runPeriodicSync(): Promise<void> {
         if (didWork) {
           await new Promise((resolve) => setTimeout(resolve, APP_THROTTLE_MS))
         }
+      }
+
+      try {
+        await archiveChecksForNewDeployments()
+      } catch (error) {
+        logger.error('Failed to archive GitHub check runs for new deployments', error)
       }
 
       try {

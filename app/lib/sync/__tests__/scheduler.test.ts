@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
+  archiveChecksForNewDeployments,
   cleanupOldSnapshots,
   withSyncClient,
   getAllMonitoredApplications,
@@ -14,6 +15,7 @@ const {
   withSyncLock,
   loggerError,
 } = vi.hoisted(() => ({
+  archiveChecksForNewDeployments: vi.fn(),
   cleanupOldSnapshots: vi.fn(),
   withSyncClient: vi.fn(),
   getAllMonitoredApplications: vi.fn(),
@@ -43,6 +45,7 @@ vi.mock('~/lib/logger.server', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: loggerError },
 }))
 vi.mock('../code-delivery-sync.server', () => ({ syncRepositoryCodeDeliveries }))
+vi.mock('../deployment-checks-archive.server', () => ({ archiveChecksForNewDeployments }))
 vi.mock('../github-verify.server', () => ({
   CHECKS_REVERIFY_LIMIT_PER_APP: 10,
   reverifyPendingChecks,
@@ -139,6 +142,8 @@ describe('syncNewDeploymentsWithLock', () => {
     expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 7, limit: 50 })
     expect(reverifyPendingChecks).toHaveBeenCalledWith(7, 10)
     expect(cacheCheckLogsWithLock).toHaveBeenCalledWith(7)
+    expect(archiveChecksForNewDeployments).toHaveBeenCalledAfter(cacheCheckLogsWithLock)
+    expect(archiveChecksForNewDeployments).toHaveBeenCalledBefore(cleanupOldSnapshots)
   })
 
   it('selects candidates once globally and forwards them only to their app job', async () => {
