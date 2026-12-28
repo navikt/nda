@@ -1,9 +1,11 @@
 import {
+  backfillRepositoryCodeDeliveryAssessmentSyncQueue,
   claimRepositoryCodeDeliveryAssessmentSyncCandidates,
   deferRepositoryCodeDeliveryAssessmentSync,
   markRepositoryCodeDeliveryAssessmentSyncCompleted,
   markRepositoryCodeDeliveryAssessmentSyncFailed,
   REPOSITORY_CODE_DELIVERY_ASSESSMENT_VERSION,
+  type RepositoryCodeDeliveryAssessmentSyncCandidate,
 } from '~/db/repository-code-delivery-assessment-sync.server'
 import {
   type EstablishmentOutcome,
@@ -23,6 +25,7 @@ import {
 
 export const CODE_DELIVERY_SYNC_LIMIT = 100
 export const CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT = 10
+const CODE_DELIVERY_ASSESSMENT_TIME_BUDGET_MS = 60_000
 
 export interface CodeDeliveryAssessmentSyncResult {
   processed: number
@@ -80,6 +83,7 @@ export async function syncRepositoryCodeDeliveries(
 export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
   limit: number = CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT,
 ): Promise<CodeDeliveryAssessmentSyncResult> {
+  const startedAt = performance.now()
   const result: CodeDeliveryAssessmentSyncResult = {
     processed: 0,
     completed: 0,
@@ -96,11 +100,39 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
     return result
   }
 
-  const candidates = await claimRepositoryCodeDeliveryAssessmentSyncCandidates(limit)
+  await backfillRepositoryCodeDeliveryAssessmentSyncQueue()
 
+  let batches = 0
+  do {
+    if (isRepositoryCodeDeliveryRateLimitLow(getGitHubRateLimitRemaining())) {
+      result.rateLimited = true
+      break
+    }
+    const candidates = await claimRepositoryCodeDeliveryAssessmentSyncCandidates(limit)
+    if (candidates.length === 0) break
+
+    batches++
+    await syncAssessmentBatch(candidates, result)
+  } while (!result.rateLimited && performance.now() - startedAt < CODE_DELIVERY_ASSESSMENT_TIME_BUDGET_MS)
+
+  if (batches > 0 || result.rateLimited) {
+    logger.info('📚 Repository code delivery assessment snapshot sync complete', {
+      ...result,
+      batches,
+      durationMs: Math.round(performance.now() - startedAt),
+    })
+  }
+  return result
+}
+
+async function syncAssessmentBatch(
+  candidates: RepositoryCodeDeliveryAssessmentSyncCandidate[],
+  result: CodeDeliveryAssessmentSyncResult,
+): Promise<void> {
   for (const [index, candidate] of candidates.entries()) {
-    result.processed++
     try {
+      assertGitHubRateLimitBudget()
+      result.processed++
       await ingestRepositoryDeliveryAssessmentSnapshots(candidate.deliveryId)
       await markRepositoryCodeDeliveryAssessmentSyncCompleted(
         candidate.deliveryId,
@@ -136,9 +168,4 @@ export async function syncRepositoryCodeDeliveryAssessmentSnapshots(
       })
     }
   }
-
-  if (result.processed > 0 || result.failed > 0 || result.permanentlyFailed > 0 || result.rateLimited) {
-    logger.info('📚 Repository code delivery assessment snapshot sync complete', { ...result })
-  }
-  return result
 }
