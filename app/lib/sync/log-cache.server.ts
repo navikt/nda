@@ -29,6 +29,7 @@ interface CheckSnapshot {
   id?: number
   name: string
   status: string
+  conclusion?: string | null
   log_cached?: boolean
   app?: { slug?: string | null; name?: string | null } | null
   completed_at?: string | null
@@ -47,6 +48,7 @@ interface CacheCheckLogsResult {
     skippedNoId: number
     skippedAlreadyCached: number
     skippedNotCompleted: number
+    skippedByConclusion: number
   }
 }
 
@@ -61,6 +63,7 @@ const EMPTY_DIAGNOSTICS: CacheCheckLogsResult['diagnostics'] = {
   skippedNoId: 0,
   skippedAlreadyCached: 0,
   skippedNotCompleted: 0,
+  skippedByConclusion: 0,
 }
 
 const CACHE_ERROR_DESCRIPTIONS = new Map([
@@ -235,6 +238,10 @@ async function getUncachedChecks(monitoredAppId: number): Promise<{
 
       for (const check of checkList.checks) {
         diagnostics.checksTotal++
+        if (check.conclusion === 'skipped') {
+          diagnostics.skippedByConclusion++
+          continue
+        }
         if (!check.id) {
           diagnostics.skippedNoId++
           continue
