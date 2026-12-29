@@ -65,6 +65,7 @@ describe('repository delivery overview transaction client', () => {
     }
     expect(await getRepositoryHistoryReadiness(5, client)).toEqual({
       applications: [],
+      naisHistoryCompleteBefore: null,
       repositoryDeploymentCount: 5,
       repositoryDeploymentsMissingShaCount: 1,
       repositoryDeploymentsWithoutKnownAppLinkCount: 2,

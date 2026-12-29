@@ -870,10 +870,35 @@ describe('repository code delivery overview', () => {
           repository_deployments_missing_sha: 1,
         }),
       ],
+      naisHistoryCompleteBefore: null,
       repositoryDeploymentCount: 3,
       repositoryDeploymentsMissingShaCount: 1,
       repositoryDeploymentsWithoutKnownAppLinkCount: 1,
     })
+
+    const currentBoundary = new Date('2026-10-03T08:00:00Z')
+    const historicalBoundary = new Date('2026-10-02T08:00:00Z')
+    await pool.query('UPDATE monitored_applications SET nais_history_complete_before = $1 WHERE id = $2', [
+      currentBoundary,
+      currentApp,
+    ])
+    await pool.query('DELETE FROM deployments WHERE id = $1', [unlinkedRepositoryDeployment])
+    expect((await getRepositoryHistoryReadiness(repositoryId)).naisHistoryCompleteBefore).toBeNull()
+
+    await pool.query('UPDATE monitored_applications SET nais_history_complete_before = $1 WHERE id = $2', [
+      historicalBoundary,
+      historicalApp,
+    ])
+    expect((await getRepositoryHistoryReadiness(repositoryId)).naisHistoryCompleteBefore).toEqual(historicalBoundary)
+
+    const pendingApplyAt = new Date('2026-10-01T09:00:00Z')
+    await pool.query(
+      `INSERT INTO nais_apply_activity_events (
+         monitored_app_id, activity_log_id, created_at, actor, message, resource_name, team_slug, changed_fields
+       ) VALUES ($1, 'pending-apply', $2, 'actor', 'message', 'current-app', 'team-fjord', '[]')`,
+      [currentApp, pendingApplyAt],
+    )
+    expect((await getRepositoryHistoryReadiness(repositoryId)).naisHistoryCompleteBefore).toEqual(pendingApplyAt)
   })
 
   it('exports all repository deployments in deployment order with delivery and unresolved evidence', async () => {

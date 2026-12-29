@@ -5,7 +5,9 @@ import {
   createMonitoredApplication,
   getMonitoredApplicationById,
   markInitialNaisHistorySynced,
+  resetNaisHistorySyncMarker,
 } from '~/db/monitored-applications.server'
+import { markNaisApplyActivitySyncComplete } from '~/db/nais-apply-activity.server'
 import { completeNaisSyncJob, heartbeatNaisSyncJob } from '~/db/sync-jobs.server'
 import { truncateAllTables } from './helpers'
 
@@ -53,6 +55,32 @@ async function waitForBlockedQuery(queryText: string): Promise<void> {
 }
 
 describe('NAIS sync lease', () => {
+  it('publishes the start of a current sync only after both Nais sources complete', async () => {
+    const app = await createMonitoredApplication({
+      team_slug: 'lease-team',
+      environment_name: 'prod-gcp',
+      app_name: 'lease-coverage-app',
+    })
+    const partialJob = await createNaisSyncJob(app.id)
+    expect(await markInitialNaisHistorySynced(app.id, partialJob)).toBe(true)
+    expect(await completeNaisSyncJob(partialJob, { naisSourcesComplete: false }, 'Partial Nais sync')).toBe(true)
+    expect((await getMonitoredApplicationById(app.id))?.nais_history_complete_before).toBeNull()
+
+    await markNaisApplyActivitySyncComplete(app.id, null, true)
+    const expiredJob = await createNaisSyncJob(app.id, true)
+    expect(await completeNaisSyncJob(expiredJob, { naisSourcesComplete: true }, 'Expired Nais sync')).toBe(false)
+    expect((await getMonitoredApplicationById(app.id))?.nais_history_complete_before).toBeNull()
+
+    await pool.query("UPDATE sync_jobs SET status = 'failed' WHERE id = $1", [expiredJob])
+    const job = await createNaisSyncJob(app.id)
+    const { rows } = await pool.query<{ started_at: Date }>('SELECT started_at FROM sync_jobs WHERE id = $1', [job])
+    expect(await completeNaisSyncJob(job, { naisSourcesComplete: true }, 'Complete Nais sync')).toBe(true)
+    expect((await getMonitoredApplicationById(app.id))?.nais_history_complete_before).toEqual(rows[0].started_at)
+
+    expect(await resetNaisHistorySyncMarker(app.id)).toBe('reset')
+    expect((await getMonitoredApplicationById(app.id))?.nais_history_complete_before).toBeNull()
+  })
+
   it('sets the full-history marker only for a job with a current lease', async () => {
     const app = await createMonitoredApplication({
       team_slug: 'lease-team',

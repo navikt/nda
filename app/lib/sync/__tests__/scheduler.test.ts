@@ -114,7 +114,7 @@ describe('syncNewDeploymentsWithLock', () => {
     expect(order).toEqual(['legacy', 'apply'])
     expect(result).toMatchObject({
       success: true,
-      result: { newCount: 2, naisApplyActivityCount: 3 },
+      result: { newCount: 2, naisApplyActivityCount: 3, naisSourcesComplete: true },
     })
   })
 
@@ -132,10 +132,25 @@ describe('syncNewDeploymentsWithLock', () => {
 
     await expect(syncNewDeploymentsWithLock(7, 'team', 'prod', 'app')).resolves.toMatchObject({
       success: true,
-      result: { newCount: 2, naisApplyActivityCount: 0 },
+      result: { newCount: 2, naisApplyActivityCount: 0, naisSourcesComplete: false },
     })
 
     expect(loggerError).toHaveBeenCalledOnce()
+  })
+
+  it('does not confirm both sources when Deploy did not find the app', async () => {
+    vi.mocked(syncNewDeploymentsFromNais).mockResolvedValue({
+      newCount: 0,
+      alertsCreated: 0,
+      stoppedEarly: false,
+      initialHistorySyncStatus: 'pending',
+      initialHistorySyncReason: 'application_not_found',
+    })
+    vi.mocked(syncNaisApplyActivityFromNais).mockResolvedValue(0)
+
+    await expect(syncNewDeploymentsWithLock(7, 'team', 'prod', 'app')).resolves.toMatchObject({
+      result: { naisSourcesComplete: false },
+    })
   })
 
   it('continues verification after legacy fails and Apply sync succeeds', async () => {

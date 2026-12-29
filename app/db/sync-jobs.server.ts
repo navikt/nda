@@ -231,6 +231,22 @@ export async function completeNaisSyncJob(
     )
     if (updateResult.rowCount !== 1) return false
 
+    if (result.naisSourcesComplete === true) {
+      await client.query(
+        `UPDATE monitored_applications ma
+         SET nais_history_complete_before = GREATEST(ma.nais_history_complete_before, sj.started_at)
+         FROM sync_jobs sj
+         WHERE sj.id = $1
+           AND ma.id = sj.monitored_app_id
+           AND ma.initial_nais_history_synced_at IS NOT NULL
+           AND EXISTS (
+             SELECT 1 FROM nais_apply_activity_sync_state state
+             WHERE state.monitored_app_id = ma.id AND state.initial_history_synced_at IS NOT NULL
+           )`,
+        [jobId],
+      )
+    }
+
     await client.query('INSERT INTO sync_job_logs (job_id, level, message, details) VALUES ($1, $2, $3, $4)', [
       jobId,
       'info',

@@ -18,6 +18,7 @@ describe('createRepositoryCodeDeliveryJson', () => {
         repositoryAssessments: [],
         historyReadiness: {
           applications: [],
+          naisHistoryCompleteBefore: null,
           repositoryDeploymentCount: 1,
           repositoryDeploymentsMissingShaCount: 0,
           repositoryDeploymentsWithoutKnownAppLinkCount: 0,
@@ -249,6 +250,7 @@ describe('createRepositoryCodeDeliveryJson', () => {
         repositoryAssessments: [],
         historyReadiness: {
           applications: [],
+          naisHistoryCompleteBefore: null,
           repositoryDeploymentCount: 0,
           repositoryDeploymentsMissingShaCount: 0,
           repositoryDeploymentsWithoutKnownAppLinkCount: 0,

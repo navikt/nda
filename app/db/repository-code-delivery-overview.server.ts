@@ -30,6 +30,7 @@ interface RepositoryHistoryApplicationReadiness {
   app_name: string
   is_active: boolean
   initial_nais_history_synced_at: Date | null
+  nais_history_complete_before: Date | null
   deployment_count: number
   repository_deployment_count: number
   unassigned_deployment_count: number
@@ -39,6 +40,7 @@ interface RepositoryHistoryApplicationReadiness {
 
 export interface RepositoryHistoryReadiness {
   applications: RepositoryHistoryApplicationReadiness[]
+  naisHistoryCompleteBefore: Date | null
   repositoryDeploymentCount: number
   repositoryDeploymentsMissingShaCount: number
   repositoryDeploymentsWithoutKnownAppLinkCount: number
@@ -1001,6 +1003,12 @@ async function getRepositoryHistoryReadinessFromClient(
        )
        SELECT ma.team_slug, ma.environment_name, ma.app_name, ma.is_active,
               ma.initial_nais_history_synced_at,
+              CASE WHEN ma.nais_history_complete_before IS NOT NULL THEN LEAST(
+                ma.nais_history_complete_before,
+                (SELECT MIN(e.created_at) FROM nais_apply_activity_events e
+                 WHERE e.monitored_app_id = ma.id
+                   AND (e.materialized_at IS NULL OR e.materialization_retry_at IS NOT NULL))
+              ) END AS nais_history_complete_before,
               count(d.id)::int AS deployment_count,
               count(d.id) FILTER (WHERE d.repository_id = $1)::int AS repository_deployment_count,
               count(d.id) FILTER (WHERE d.repository_id IS NULL)::int AS unassigned_deployment_count,
@@ -1042,11 +1050,25 @@ async function getRepositoryHistoryReadinessFromClient(
     [repositoryId],
   )
 
+  const coverage = repositoryDeployments.rows[0]
+  let naisHistoryCompleteBefore: Date | null = null
+  if (coverage.deployments_without_known_app_link === 0) {
+    for (const app of applications.rows) {
+      const appBoundary = app.nais_history_complete_before
+      if (!appBoundary) {
+        naisHistoryCompleteBefore = null
+        break
+      }
+      if (!naisHistoryCompleteBefore || appBoundary < naisHistoryCompleteBefore) naisHistoryCompleteBefore = appBoundary
+    }
+  }
+
   return {
     applications: applications.rows,
-    repositoryDeploymentCount: repositoryDeployments.rows[0].deployment_count,
-    repositoryDeploymentsMissingShaCount: repositoryDeployments.rows[0].deployments_missing_sha,
-    repositoryDeploymentsWithoutKnownAppLinkCount: repositoryDeployments.rows[0].deployments_without_known_app_link,
+    naisHistoryCompleteBefore,
+    repositoryDeploymentCount: coverage.deployment_count,
+    repositoryDeploymentsMissingShaCount: coverage.deployments_missing_sha,
+    repositoryDeploymentsWithoutKnownAppLinkCount: coverage.deployments_without_known_app_link,
   }
 }
 

@@ -200,6 +200,18 @@ describe('deployment queries', () => {
     await expect(getLatestDeploymentForApp(appId)).resolves.toMatchObject({
       nais_deployment_id: 'legacy-deployment',
     })
+
+    const cutoff = new Date('2026-10-10T12:00:00Z')
+    await seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team-1',
+      environment: 'prod-gcp',
+      naisDeploymentId: 'unconfirmed-deployment',
+      createdAt: cutoff,
+    })
+    await expect(getLatestDeploymentForApp(appId, cutoff)).resolves.toMatchObject({
+      nais_deployment_id: 'legacy-deployment',
+    })
   })
 
   it('stores an Apply deployment without a Nais ID as unverifiable and idempotently', async () => {
