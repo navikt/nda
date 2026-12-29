@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { GraphQLClient } from 'graphql-request'
-import { fetchWithLogging, logger } from '~/lib/logger.server'
+import { fetchWithLogging, logger, runWithOperationStepLogContext } from '~/lib/logger.server'
 import {
   type CompleteNaisDeploymentEnumeration,
   haveSameNaisDeploymentIds,
@@ -543,80 +543,92 @@ export async function fetchNewDeployments(
   stopAtDeploymentId: string,
   pageSize: number = 100,
 ): Promise<{ deployments: NaisDeployment[]; stoppedEarly: boolean }> {
-  const client = getNaisClient()
+  return runWithOperationStepLogContext(
+    {
+      operation_step: 'fetch_new_nais_deployments',
+      team_slug: teamSlug,
+      environment_name: environmentName,
+      app_name: appName,
+      stop_at_nais_deployment_id: stopAtDeploymentId,
+    },
+    async () => {
+      const client = getNaisClient()
+      logger.info('📡 Fetching new deployments incrementally', { page_size: pageSize })
 
-  logger.info('📡 Fetching new deployments incrementally:', {
-    team: teamSlug,
-    environment: environmentName,
-    app: appName,
-    stopAt: `${stopAtDeploymentId.substring(0, 20)}...`,
-  })
+      const newDeployments: NaisDeployment[] = []
+      const requestedCursors = new Set<string>()
+      let after: string | undefined
+      let pageCount = 0
+      let hasMore = true
+      let stoppedEarly = false
 
-  const newDeployments: NaisDeployment[] = []
-  const requestedCursors = new Set<string>()
-  let after: string | undefined
-  let pageCount = 0
-  let hasMore = true
-  let stoppedEarly = false
+      try {
+        while (hasMore) {
+          pageCount++
+          logger.info('📄 Fetching Nais deployment page', { page_number: pageCount })
 
-  try {
-    while (hasMore) {
-      pageCount++
-      logger.info(`📄 Fetching page ${pageCount}${after ? ` (cursor: ${after.substring(0, 20)}...)` : ''}`)
+          const response: TeamEnvironmentResponse = await client.request(APP_DEPLOYMENTS_QUERY, {
+            team: teamSlug,
+            env: environmentName,
+            app: appName,
+            first: pageSize,
+            after,
+            last: null,
+            before: null,
+          })
 
-      const response: TeamEnvironmentResponse = await client.request(APP_DEPLOYMENTS_QUERY, {
-        team: teamSlug,
-        env: environmentName,
-        app: appName,
-        first: pageSize,
-        after: after,
-        last: null,
-        before: null,
-      })
-
-      if (!response.team?.environment?.application) {
-        throw new NaisResourceNotFoundError(`Application not found in Nais: ${teamSlug}/${environmentName}/${appName}`)
-      }
-
-      const deployments = response.team.environment.application.deployments
-
-      for (const deployment of deployments.nodes) {
-        if (deployment.id === stopAtDeploymentId) {
-          logger.info(`🛑 Found known deployment ${stopAtDeploymentId.substring(0, 20)}... - stopping`)
-          stoppedEarly = true
-          hasMore = false
-          break
-        }
-        newDeployments.push(deployment)
-      }
-
-      if (!stoppedEarly) {
-        after = deployments.pageInfo.endCursor
-        hasMore = deployments.pageInfo.hasNextPage
-        if (hasMore) {
-          if (!after?.trim() || requestedCursors.has(after)) {
-            throw new Error('Nais incremental deployment pagination did not advance')
+          if (!response.team?.environment?.application) {
+            throw new NaisResourceNotFoundError(
+              `Application not found in Nais: ${teamSlug}/${environmentName}/${appName}`,
+            )
           }
-          requestedCursors.add(after)
-        }
-      }
-    }
 
-    logger.info(
-      `✨ Found ${newDeployments.length} new deployments (${pageCount} page(s), stopped early: ${stoppedEarly})`,
-    )
-    return { deployments: newDeployments, stoppedEarly }
-  } catch (error) {
-    if (isResourceNotFoundError(error)) {
-      logger.warn('⚠️  Resource not found in Nais (application may have been removed):', {
-        error: (error as Error).message,
-        stack_trace: (error as Error).stack,
-      })
-      throw new NaisResourceNotFoundError((error as Error).message)
-    }
-    logger.error('❌ Error fetching new deployments from Nais:', error)
-    throw error
-  }
+          const deployments = response.team.environment.application.deployments
+
+          for (const deployment of deployments.nodes) {
+            if (deployment.id === stopAtDeploymentId) {
+              logger.info('🛑 Found known deployment - stopping', {
+                page_number: pageCount,
+                new_deployment_count: newDeployments.length,
+              })
+              stoppedEarly = true
+              hasMore = false
+              break
+            }
+            newDeployments.push(deployment)
+          }
+
+          if (!stoppedEarly) {
+            after = deployments.pageInfo.endCursor
+            hasMore = deployments.pageInfo.hasNextPage
+            if (hasMore) {
+              if (!after?.trim() || requestedCursors.has(after)) {
+                throw new Error('Nais incremental deployment pagination did not advance')
+              }
+              requestedCursors.add(after)
+            }
+          }
+        }
+
+        logger.info('✨ Finished fetching new Nais deployments', {
+          new_deployment_count: newDeployments.length,
+          page_count: pageCount,
+          stopped_early: stoppedEarly,
+        })
+        return { deployments: newDeployments, stoppedEarly }
+      } catch (error) {
+        if (isResourceNotFoundError(error)) {
+          logger.warn('⚠️  Resource not found in Nais (application may have been removed):', {
+            error: (error as Error).message,
+            stack_trace: (error as Error).stack,
+          })
+          throw new NaisResourceNotFoundError((error as Error).message)
+        }
+        logger.error('❌ Error fetching new deployments from Nais:', error)
+        throw error
+      }
+    },
+  )
 }
 
 export async function discoverTeamApplications(teamSlug: string): Promise<{
