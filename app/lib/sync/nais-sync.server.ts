@@ -63,10 +63,10 @@ async function syncNaisApplyActivityForApp(monitoredApp: MonitoredApplication): 
   const monitoredAppId = monitoredApp.id
   const previousState = await getNaisApplyActivitySyncState(monitoredAppId)
   const initialHistoryComplete = previousState?.initial_history_synced_at != null
-  const lastSuccessfulSyncAt = previousState?.last_synced_at
+  const completeBefore = monitoredApp.nais_history_complete_before
   const from =
-    initialHistoryComplete && lastSuccessfulSyncAt
-      ? new Date(lastSuccessfulSyncAt.getTime() - NAIS_APPLY_ACTIVITY_OVERLAP_MS).toISOString()
+    initialHistoryComplete && completeBefore
+      ? new Date(completeBefore.getTime() - NAIS_APPLY_ACTIVITY_OVERLAP_MS).toISOString()
       : null
   const requestedCursors = new Set<string>()
   let after: string | null = null
@@ -378,12 +378,15 @@ export async function syncNewDeploymentsFromNais(
     app: appName,
   })
 
-  const latestDeployment = await getLatestDeploymentForApp(monitoredAppId)
   const monitoredApp = await getMonitoredApplicationById(monitoredAppId)
 
   if (!monitoredApp) {
     throw new Error(`Application not found in monitored applications: ${monitoredAppId}`)
   }
+
+  const latestDeployment = monitoredApp.nais_history_complete_before
+    ? await getLatestDeploymentForApp(monitoredAppId, monitoredApp.nais_history_complete_before)
+    : null
 
   if (!latestDeployment || !monitoredApp.initial_nais_history_synced_at) {
     logger.info(
@@ -403,7 +406,7 @@ export async function syncNewDeploymentsFromNais(
 
   logger.info(`🔍 Looking for deployments newer than ${latestDeployment.nais_deployment_id.substring(0, 20)}...`)
 
-  const { deployments, stoppedEarly } = await markNaisResourceStatus(
+  const result = await markNaisResourceStatus(
     monitoredAppId,
     monitoredApp.not_found_in_nais_at,
     () =>
@@ -414,8 +417,19 @@ export async function syncNewDeploymentsFromNais(
         latestDeployment.nais_deployment_id,
         100, // Smaller page size for incremental
       ),
-    { deployments: [], stoppedEarly: false },
+    null,
   )
+
+  if (!result) {
+    return {
+      newCount: 0,
+      alertsCreated: 0,
+      stoppedEarly: false,
+      initialHistorySyncStatus: 'pending',
+      initialHistorySyncReason: 'application_not_found',
+    }
+  }
+  const { deployments, stoppedEarly } = result
 
   if (deployments.length === 0) {
     logger.info('✅ No new deployments found')

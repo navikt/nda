@@ -883,14 +883,16 @@ export async function upsertNaisApplyDeployment(data: CreateNaisApplyDeploymentP
 
 export async function getLatestDeploymentForApp(
   monitoredAppId: number,
+  before?: Date,
 ): Promise<{ nais_deployment_id: string; created_at: string } | null> {
   const result = await pool.query(
     `SELECT nais_deployment_id, created_at 
      FROM deployments 
      WHERE monitored_app_id = $1 AND deployment_source = 'nais_deployment'
-     ORDER BY created_at DESC 
+       AND ($2::timestamptz IS NULL OR created_at < $2)
+     ORDER BY created_at DESC, id DESC
      LIMIT 1`,
-    [monitoredAppId],
+    [monitoredAppId, before ?? null],
   )
   return result.rows[0] || null
 }

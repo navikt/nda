@@ -24,6 +24,7 @@ export interface MonitoredApplication {
   slack_deploy_notify_enabled_at: Date | null
   not_found_in_nais_at: Date | null
   initial_nais_history_synced_at: Date | null
+  nais_history_complete_before: Date | null
   created_at: Date
   updated_at: Date
 }
@@ -162,6 +163,7 @@ export async function resetNaisHistorySyncMarker(
     const result = await client.query(
       `UPDATE monitored_applications ma
        SET initial_nais_history_synced_at = NULL,
+           nais_history_complete_before = NULL,
            updated_at = CURRENT_TIMESTAMP
        WHERE ma.id = $1
          AND ma.is_active = TRUE

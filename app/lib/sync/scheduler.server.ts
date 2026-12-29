@@ -1,6 +1,11 @@
-import { REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY, withSyncClient } from '~/db/connection.server'
+import {
+  NAIS_HISTORY_SYNC_ADVISORY_LOCK_KEY,
+  REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
+  withSyncClient,
+} from '~/db/connection.server'
 import { cleanupOldSnapshots } from '~/db/github-data.server'
 import { getAllMonitoredApplications } from '~/db/monitored-applications.server'
+import { advanceNaisHistoryWatermark, getNaisHistoryRoundStart } from '~/db/nais-history-watermark.server'
 import { deferSiblingWork, getBlockingSiblingCandidates, type SiblingWork } from '~/db/sibling-verification.server'
 import { cleanupOldSyncJobs, SYNC_INTERVAL_MS } from '~/db/sync-jobs.server'
 import { logger } from '~/lib/logger.server'
@@ -74,6 +79,8 @@ export async function syncNewDeploymentsWithLock(
       return {
         ...legacySync.value,
         naisApplyActivityCount: applyActivitySync.status === 'fulfilled' ? applyActivitySync.value : 0,
+        naisSourcesComplete:
+          legacySync.value.initialHistorySyncStatus !== 'pending' && applyActivitySync.status === 'fulfilled',
       }
     },
   )
@@ -130,6 +137,36 @@ async function reverifyPendingChecksWithLock(monitoredAppId: number, limit: numb
   )
 }
 
+export async function runNaisHistorySync(): Promise<void> {
+  await withSyncClient(async () => {
+    const startedAt = await getNaisHistoryRoundStart()
+    const apps = await getAllMonitoredApplications()
+    if (apps.length === 0) return
+
+    const incompleteAppIds: number[] = []
+    for (const app of apps) {
+      try {
+        const sync = await syncNewDeploymentsWithLock(app.id, app.team_slug, app.environment_name, app.app_name)
+        if (!sync.success || !sync.result?.naisSourcesComplete) incompleteAppIds.push(app.id)
+      } catch (error) {
+        incompleteAppIds.push(app.id)
+        logger.error(`Nais history sync failed for application ${app.id}`, error)
+      }
+    }
+
+    if (incompleteAppIds.length > 0) {
+      logger.warn('Nais history watermark unchanged after incomplete sync', {
+        appCount: apps.length,
+        incompleteAppIds,
+      })
+      return
+    }
+
+    await advanceNaisHistoryWatermark(startedAt)
+    logger.info('Nais history watermark advanced', { completeBefore: startedAt, appCount: apps.length })
+  }, NAIS_HISTORY_SYNC_ADVISORY_LOCK_KEY)
+}
+
 export async function runPeriodicSync(): Promise<void> {
   try {
     const result = await withSyncClient(async () => {
@@ -139,43 +176,15 @@ export async function runPeriodicSync(): Promise<void> {
       const blockingCandidates = await getBlockingSiblingCandidates()
       logger.info(`📋 Found ${apps.length} monitored applications`)
 
-      let syncedCount = 0
-      let newDeploymentsCount = 0
       let verifiedCount = 0
       let checksReverifiedCount = 0
       let cachedLogsCount = 0
-      let lockedCount = 0
       let failedCount = 0
-      let initialHistoryPendingCount = 0
 
       for (const app of apps) {
         let didWork = false
-        let appFailed = false
 
         try {
-          let syncResult: Awaited<ReturnType<typeof syncNewDeploymentsWithLock>> | undefined
-          try {
-            syncResult = await syncNewDeploymentsWithLock(app.id, app.team_slug, app.environment_name, app.app_name)
-          } catch (error) {
-            appFailed = true
-            didWork = true
-            logger.error(
-              `❌ Nais source synchronization failed for app ${app.app_name} (${app.team_slug}/${app.environment_name}); continuing verification:`,
-              error,
-            )
-          }
-
-          if (syncResult?.locked) {
-            lockedCount++
-          } else if (syncResult?.success) {
-            syncedCount++
-            newDeploymentsCount += syncResult.result?.newCount || 0
-            if (syncResult.result?.initialHistorySyncStatus === 'pending') {
-              initialHistoryPendingCount++
-            }
-            didWork = true
-          }
-
           const verifyResult = await verifyDeploymentsWithLock(
             app.id,
             VERIFY_LIMIT_PER_APP,
@@ -205,15 +214,13 @@ export async function runPeriodicSync(): Promise<void> {
             didWork = didWork || cacheResult.result.cached > 0
           }
         } catch (error) {
-          appFailed = true
+          failedCount++
           didWork = true
           logger.error(
             `❌ Sync cycle failed for app ${app.app_name} (${app.team_slug}/${app.environment_name}):`,
             error,
           )
         }
-
-        if (appFailed) failedCount++
 
         if (didWork) {
           await new Promise((resolve) => setTimeout(resolve, APP_THROTTLE_MS))
@@ -265,7 +272,7 @@ export async function runPeriodicSync(): Promise<void> {
       }
 
       logger.info(
-        `✅ Periodic sync complete: synced ${syncedCount} apps (${newDeploymentsCount} new deployments), initial Nais history pending for ${initialHistoryPendingCount} apps, verified ${verifiedCount} deployments, reverified checks for ${checksReverifiedCount} deployments, cached ${cachedLogsCount} logs, ${lockedCount} locked, ${failedCount} failed`,
+        `✅ Periodic sync complete: verified ${verifiedCount} deployments, reverified checks for ${checksReverifiedCount} deployments, cached ${cachedLogsCount} logs, ${failedCount} apps failed`,
       )
     })
 
@@ -293,6 +300,14 @@ function scheduleNextRepositoryAssessmentSync(delayMs: number): void {
   }, delayMs)
 }
 
+function scheduleNextNaisHistorySync(delayMs: number): void {
+  setTimeout(() => {
+    runNaisHistorySync()
+      .catch((error) => logger.error('Nais history sync failed', error))
+      .finally(() => scheduleNextNaisHistorySync(SYNC_INTERVAL_MS))
+  }, delayMs)
+}
+
 export function startPeriodicSync(): void {
   if (periodicSyncStarted) {
     logger.warn('⚠️ Periodic sync already started')
@@ -303,5 +318,6 @@ export function startPeriodicSync(): void {
   logger.info(`🚀 Starting periodic sync scheduler (interval: ${SYNC_INTERVAL_MS / 1000}s)`)
 
   scheduleNextSync(10_000)
+  scheduleNextNaisHistorySync(10_000)
   scheduleNextRepositoryAssessmentSync(10_000)
 }

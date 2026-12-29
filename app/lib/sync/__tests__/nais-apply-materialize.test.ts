@@ -72,6 +72,7 @@ const monitoredApp: MonitoredApplication = {
   slack_deploy_notify_enabled_at: null,
   not_found_in_nais_at: null,
   initial_nais_history_synced_at: null,
+  nais_history_complete_before: null,
   created_at: new Date('2026-01-01T00:00:00Z'),
   updated_at: new Date('2026-01-01T00:00:00Z'),
 }

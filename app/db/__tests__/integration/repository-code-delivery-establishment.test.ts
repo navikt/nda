@@ -2,6 +2,7 @@ import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { getRepositoryDeploymentsPaginated } from '../../deployment-repository-list.server'
 import { getDeploymentRepositoryView } from '../../deployment-repository-view.server'
+import { advanceNaisHistoryWatermark } from '../../nais-history-watermark.server'
 import { linkDeploymentToRepositoryCodeDelivery } from '../../repository-code-deliveries.server'
 import {
   establishCodeDeliveryForDeployment,
@@ -244,6 +245,7 @@ describe('establishCodeDeliveryForDeployment', () => {
       commitSha: SHA_100,
       createdAt: new Date('2026-10-01T10:00:00Z'),
     })
+    await advanceNaisHistoryWatermark(new Date('2026-10-04T00:00:00Z'))
     expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toContain(older)
     expect((await getEstablishmentContext(older))?.latestDeliveryHeadSha).toBeNull()
     await establish(older)
@@ -651,6 +653,28 @@ describe('deployment repository comparison', () => {
 describe('getDeploymentIdsAwaitingCodeDelivery', () => {
   const DAY = 24 * 60 * 60 * 1000
 
+  it('requires a published watermark and only selects deployments strictly before it', async () => {
+    const cutoff = new Date('2026-12-29T08:00:00Z')
+    const repositoryId = await createRepository()
+    const appId = await createApp('app-a')
+    const before = await createDeployment({
+      appId,
+      appName: 'app-a',
+      repositoryId,
+      commitSha: SHA_100,
+      createdAt: new Date(cutoff.getTime() - 1),
+    })
+    const at = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_101, createdAt: cutoff })
+
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([])
+    await advanceNaisHistoryWatermark(cutoff)
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([before])
+    await advanceNaisHistoryWatermark(new Date(cutoff.getTime() - 1))
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([before])
+    await advanceNaisHistoryWatermark(new Date(cutoff.getTime() + 1))
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([before, at])
+  })
+
   it('returns historical and new unlinked full-SHA deployments across repositories in creation order per repository', async () => {
     const repositoryId = await createRepository()
     const legacy = await createRepository({ tracking: false, githubRepoId: '901' })
@@ -687,6 +711,7 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
     await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: 'abc123' })
     const fromLegacy = await createDeployment({ appId, appName: 'app-a', repositoryId: legacy, commitSha: SHA_100 })
     await establish(linked)
+    await advanceNaisHistoryWatermark(new Date(Date.now() + DAY))
 
     const ids = await getDeploymentIdsAwaitingCodeDelivery(100)
 
@@ -705,6 +730,7 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
         createdAt: new Date(Date.now() + index * 1000),
       })
     }
+    await advanceNaisHistoryWatermark(new Date(Date.now() + DAY))
 
     expect(await getDeploymentIdsAwaitingCodeDelivery(2)).toHaveLength(2)
   })
@@ -728,6 +754,7 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
         ($6, 'ancestry_behind', now() - interval '3 hours')`,
       [diverged, unknownFresh, unknownStale, sourceUnknownStale, unauthorized, behind],
     )
+    await advanceNaisHistoryWatermark(new Date(Date.now() + DAY))
 
     expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([unknownStale, sourceUnknownStale])
   })

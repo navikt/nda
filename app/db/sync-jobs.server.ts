@@ -65,16 +65,18 @@ export async function acquireSyncLock(
       logger.info(`🔓 Released ${released} expired lock(s)`)
     }
 
-    const cooldown = await client.query(
-      `SELECT 1 FROM sync_jobs
-       WHERE job_type = $1 AND monitored_app_id = $2
-         AND started_at > NOW() - INTERVAL '1 millisecond' * $3
-       LIMIT 1`,
-      [jobType, appId, SYNC_INTERVAL_MS],
-    )
-    if (cooldown.rowCount && cooldown.rowCount > 0) {
-      await client.query('COMMIT')
-      return null
+    if (jobType !== 'nais_sync') {
+      const cooldown = await client.query(
+        `SELECT 1 FROM sync_jobs
+         WHERE job_type = $1 AND monitored_app_id = $2
+           AND started_at > NOW() - INTERVAL '1 millisecond' * $3
+         LIMIT 1`,
+        [jobType, appId, SYNC_INTERVAL_MS],
+      )
+      if (cooldown.rowCount && cooldown.rowCount > 0) {
+        await client.query('COMMIT')
+        return null
+      }
     }
 
     const result = await client.query(
@@ -230,6 +232,16 @@ export async function completeNaisSyncJob(
       [jobId, JSON.stringify(result)],
     )
     if (updateResult.rowCount !== 1) return false
+
+    if (result.naisSourcesComplete === true) {
+      await client.query(
+        `UPDATE monitored_applications ma
+         SET nais_history_complete_before = GREATEST(ma.nais_history_complete_before, sj.started_at)
+         FROM sync_jobs sj
+         WHERE sj.id = $1 AND ma.id = sj.monitored_app_id`,
+        [jobId],
+      )
+    }
 
     await client.query('INSERT INTO sync_job_logs (job_id, level, message, details) VALUES ($1, $2, $3, $4)', [
       jobId,

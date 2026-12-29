@@ -6,7 +6,7 @@ import {
   getMonitoredApplicationById,
   markInitialNaisHistorySynced,
 } from '~/db/monitored-applications.server'
-import { completeNaisSyncJob, heartbeatNaisSyncJob } from '~/db/sync-jobs.server'
+import { acquireSyncLock, completeNaisSyncJob, heartbeatNaisSyncJob } from '~/db/sync-jobs.server'
 import { truncateAllTables } from './helpers'
 
 let pool: Pool
@@ -53,6 +53,24 @@ async function waitForBlockedQuery(queryText: string): Promise<void> {
 }
 
 describe('NAIS sync lease', () => {
+  it('preserves the last fully ingested checkpoint and allows a new global round without app cooldown', async () => {
+    const app = await createMonitoredApplication({
+      team_slug: 'lease-team',
+      environment_name: 'prod-gcp',
+      app_name: 'lease-checkpoint-app',
+    })
+    const first = await createNaisSyncJob(app.id)
+    expect(await acquireSyncLock('nais_sync', app.id)).toBeNull()
+    expect(await markInitialNaisHistorySynced(app.id, first)).toBe(true)
+    const { rows } = await pool.query<{ started_at: Date }>('SELECT started_at FROM sync_jobs WHERE id = $1', [first])
+    expect(await completeNaisSyncJob(first, { naisSourcesComplete: true }, 'NAIS sync complete')).toBe(true)
+
+    const partial = await acquireSyncLock('nais_sync', app.id)
+    if (partial === null) throw new Error('Expected a new Nais app lease')
+    expect(await completeNaisSyncJob(partial, { naisSourcesComplete: false }, 'Partial Nais sync')).toBe(true)
+    expect((await getMonitoredApplicationById(app.id))?.nais_history_complete_before).toEqual(rows[0].started_at)
+  })
+
   it('sets the full-history marker only for a job with a current lease', async () => {
     const app = await createMonitoredApplication({
       team_slug: 'lease-team',

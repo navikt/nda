@@ -161,6 +161,7 @@ export async function getDeploymentIdsAwaitingCodeDelivery(limit: number): Promi
      JOIN monitored_applications ma ON ma.id = d.monitored_app_id
      LEFT JOIN repository_code_delivery_unresolved u ON u.deployment_id = d.id AND u.resolved_at IS NULL
      WHERE d.repository_id IS NOT NULL
+       AND d.created_at < (SELECT complete_before FROM nais_history_watermark WHERE singleton)
        AND d.repository_code_delivery_id IS NULL
        AND d.commit_sha ~ '^[0-9a-fA-F]{40}$'
        AND (u.deployment_id IS NULL
