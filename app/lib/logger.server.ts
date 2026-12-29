@@ -32,13 +32,21 @@ export interface DeploymentLogContext {
   sibling_verification_role?: 'waiter' | 'blocking_candidate'
 }
 
-interface OperationStepLogContext {
-  operation_step: 'lookup_workflow_run' | 'persist_workflow_availability'
-  workflow_marker_ineligible_reason?:
-    | 'deployment_under_90_days'
-    | 'trigger_url_changed'
-    | 'trigger_url_not_in_repository'
-}
+type OperationStepLogContext =
+  | {
+      operation_step: 'lookup_workflow_run' | 'persist_workflow_availability'
+      workflow_marker_ineligible_reason?:
+        | 'deployment_under_90_days'
+        | 'trigger_url_changed'
+        | 'trigger_url_not_in_repository'
+    }
+  | {
+      operation_step: 'fetch_new_nais_deployments'
+      app_name: string
+      team_slug: string
+      environment_name: string
+      stop_at_nais_deployment_id: string
+    }
 
 const jobContextStorage = new AsyncLocalStorage<JobContext>()
 const deploymentLogContextStorage = new AsyncLocalStorage<DeploymentLogContext>()

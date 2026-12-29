@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchApplicationDeployments, NaisDeploymentEnumerationError } from '../nais.server'
+import { logSyncJobMessage } from '~/db/sync-jobs.server'
+import { logger, runWithJobContext } from '~/lib/logger.server'
+import { fetchApplicationDeployments, fetchNewDeployments, NaisDeploymentEnumerationError } from '../nais.server'
+
+vi.mock('~/db/sync-jobs.server', () => ({ logSyncJobMessage: vi.fn().mockResolvedValue(undefined) }))
 
 interface DeploymentPage {
   nodes: Array<{ id: string }>
@@ -65,6 +69,51 @@ function mockPages(pages: Array<DeploymentPage | null>, onFetch?: (callCount: nu
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+describe('fetchNewDeployments', () => {
+  it('correlates the HTTP requests and checkpoint outcome without leaking context outside the fetch', async () => {
+    const checkpoint = 'known-nais-deployment-id'
+    const fetchMock = mockPages([
+      { nodes: [{ id: 'new-deployment' }], totalCount: 3, hasNextPage: true, endCursor: 'cursor-a' },
+      { nodes: [{ id: checkpoint }], totalCount: 3, hasNextPage: true, endCursor: 'cursor-b' },
+    ])
+
+    const result = await runWithJobContext(42, 'nais_sync', 200, false, async () => {
+      const deployments = await fetchNewDeployments('team-a', 'prod-gcp', 'app-a', checkpoint, 1)
+      logger.info('Nais sync continued')
+      return deployments
+    })
+
+    expect(result.stoppedEarly).toBe(true)
+    expect(result.deployments.map(({ id }) => id)).toEqual(['new-deployment'])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const context = {
+      operation_step: 'fetch_new_nais_deployments',
+      team_slug: 'team-a',
+      environment_name: 'prod-gcp',
+      app_name: 'app-a',
+      stop_at_nais_deployment_id: checkpoint,
+    }
+    expect(logSyncJobMessage).toHaveBeenCalledWith(
+      42,
+      'info',
+      'Outgoing HTTP request',
+      expect.objectContaining({ ...context, area: 'nais_graphql', status_code: 200 }),
+    )
+    expect(logSyncJobMessage).toHaveBeenCalledWith(42, 'info', 'Found known deployment - stopping', {
+      ...context,
+      page_number: 2,
+      new_deployment_count: 1,
+    })
+    expect(logSyncJobMessage).toHaveBeenCalledWith(42, 'info', 'Finished fetching new Nais deployments', {
+      ...context,
+      page_count: 2,
+      new_deployment_count: 1,
+      stopped_early: true,
+    })
+    expect(logSyncJobMessage).toHaveBeenCalledWith(42, 'info', 'Nais sync continued', undefined)
+  })
 })
 
 describe('fetchApplicationDeployments completeness validation', () => {
