@@ -1,5 +1,10 @@
 import { Pool } from 'pg'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY, withSyncClient } from '~/db/connection.server'
+import * as grounds from '~/lib/repository-code-delivery/grounds.server'
+import { syncRepositoryCodeDeliveries } from '~/lib/sync/code-delivery-sync.server'
+import * as naisSync from '~/lib/sync/nais-sync.server'
+import { syncNewDeploymentsWithLock } from '~/lib/sync/scheduler.server'
 import { getRepositoryDeploymentsPaginated } from '../../deployment-repository-list.server'
 import { getDeploymentRepositoryView } from '../../deployment-repository-view.server'
 import { linkDeploymentToRepositoryCodeDelivery } from '../../repository-code-deliveries.server'
@@ -25,6 +30,7 @@ afterAll(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await truncateAllTables(pool)
 })
 
@@ -121,6 +127,67 @@ async function getLinkedDeliveryId(deploymentId: number) {
   )
   return rows[0].repository_code_delivery_id
 }
+
+describe('syncRepositoryCodeDeliveries while Nais sync is running', () => {
+  it('registers only confirmed history and waits for an older deployment before locking the next interval', async () => {
+    const repositoryId = await createRepository()
+    const firstApp = await createApp('app-fjord')
+    const secondApp = await createApp('app-fjell')
+    await linkApp(firstApp)
+    await linkApp(secondApp)
+    await setHistoryCheckpoint(firstApp)
+    await setHistoryCheckpoint(secondApp, new Date('2020-01-02T00:00:00Z'))
+    await createDeployment({
+      appId: firstApp,
+      appName: 'app-fjord',
+      repositoryId,
+      commitSha: SHA_100,
+      createdAt: new Date('2020-01-01T00:00:00Z'),
+    })
+    const newest = await createDeployment({
+      appId: firstApp,
+      appName: 'app-fjord',
+      repositoryId,
+      commitSha: SHA_102,
+      createdAt: new Date('2020-01-04T00:00:00Z'),
+    })
+
+    vi.spyOn(grounds, 'evaluateEstablishmentGrounds').mockImplementation(async (deploymentId) => {
+      const context = await getEstablishmentContext(deploymentId)
+      return context && { confirmed: true, baseSha: context.latestDeliveryHeadSha, headSha: context.headSha }
+    })
+    const register = () =>
+      withSyncClient(() => syncRepositoryCodeDeliveries(1), REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY)
+    vi.spyOn(naisSync, 'syncNewDeploymentsFromNais').mockImplementation(async () => {
+      expect(await register()).toMatchObject({ created: 1, failed: 0 })
+      expect(await getLinkedDeliveryId(newest)).toBeNull()
+      return { newCount: 0, alertsCreated: 0, stoppedEarly: false }
+    })
+    vi.spyOn(naisSync, 'syncNaisApplyActivityFromNais').mockImplementation(async () => {
+      await createDeployment({
+        appId: secondApp,
+        appName: 'app-fjell',
+        repositoryId,
+        commitSha: SHA_101,
+        createdAt: new Date('2020-01-03T00:00:00Z'),
+      })
+      expect(await register()).toMatchObject({ created: 0, failed: 0 })
+      expect(await getLinkedDeliveryId(newest)).toBeNull()
+      return 1
+    })
+
+    const result = await withSyncClient(() =>
+      syncNewDeploymentsWithLock(secondApp, 'team-fjord', 'prod-gcp', 'app-fjell'),
+    )
+    expect(result).toMatchObject({ success: true, result: { naisSourcesComplete: true } })
+    expect(await register()).toMatchObject({ created: 2, failed: 0 })
+    expect(await getDeliveries(repositoryId)).toEqual([
+      expect.objectContaining({ base_sha: SHA_100, head_sha: SHA_100 }),
+      expect.objectContaining({ base_sha: SHA_100, head_sha: SHA_101 }),
+      expect.objectContaining({ base_sha: SHA_101, head_sha: SHA_102 }),
+    ])
+  })
+})
 
 describe('establishCodeDeliveryForDeployment', () => {
   it('uses the head as base for the first delivery of a repository', async () => {
@@ -794,6 +861,7 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
     const ids = await getDeploymentIdsAwaitingCodeDelivery(100)
 
     expect(ids).toEqual([old, earlier, later, fromLegacy])
+    expect(await getDeploymentIdsAwaitingCodeDelivery(2, [old, earlier])).toEqual([later, fromLegacy])
   })
 
   it('respects the limit', async () => {

@@ -25,6 +25,7 @@ import {
 
 export const CODE_DELIVERY_SYNC_LIMIT = 100
 export const CODE_DELIVERY_ASSESSMENT_SYNC_LIMIT = 10
+const CODE_DELIVERY_REGISTRATION_TIME_BUDGET_MS = 60_000
 const CODE_DELIVERY_ASSESSMENT_TIME_BUDGET_MS = 60_000
 
 export interface CodeDeliveryAssessmentSyncResult {
@@ -48,36 +49,55 @@ export async function syncRepositoryCodeDeliveries(
   if (updated > 0) {
     logger.info('Repository IDs backfilled before code delivery registration', { updated })
   }
-  const deploymentIds = await getDeploymentIdsAwaitingCodeDelivery(limit)
+  const startedAt = performance.now()
+  const withinBudget = () => performance.now() - startedAt < CODE_DELIVERY_REGISTRATION_TIME_BUDGET_MS
+  const attemptedIds: number[] = []
+  let batches = 0
 
-  for (const deploymentId of deploymentIds) {
+  registration: while (withinBudget()) {
     try {
       assertGitHubRateLimitBudget()
-      const grounds = await evaluateEstablishmentGrounds(deploymentId)
-      if (!grounds) {
-        counts.skipped++
-        continue
+      const deploymentIds = await getDeploymentIdsAwaitingCodeDelivery(limit, [...attemptedIds])
+      if (deploymentIds.length === 0) break
+      batches++
+
+      for (const deploymentId of deploymentIds) {
+        if (!withinBudget()) break registration
+        assertGitHubRateLimitBudget()
+        attemptedIds.push(deploymentId)
+        try {
+          const grounds = await evaluateEstablishmentGrounds(deploymentId)
+          if (!grounds) {
+            counts.skipped++
+            continue
+          }
+          const result = await establishCodeDeliveryForDeployment(deploymentId, grounds, {
+            requireCompleteNaisHistory: true,
+          })
+          counts[result.outcome]++
+        } catch (error) {
+          if (error instanceof GitHubRateLimitSafetyBufferReachedError) throw error
+          counts.failed++
+          logger.warn(`⚠️ Code delivery establishment failed for deployment ${deploymentId}`, {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
       }
-      const result = await establishCodeDeliveryForDeployment(deploymentId, grounds, {
-        requireCompleteNaisHistory: true,
-      })
-      counts[result.outcome]++
     } catch (error) {
-      if (error instanceof GitHubRateLimitSafetyBufferReachedError) {
-        logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer', {
-          reason: error.message,
-        })
-        break
-      }
-      counts.failed++
-      logger.warn(`⚠️ Code delivery establishment failed for deployment ${deploymentId}`, {
-        error: error instanceof Error ? error.message : String(error),
+      if (!(error instanceof GitHubRateLimitSafetyBufferReachedError)) throw error
+      logger.info('Repository code delivery registration deferred at GitHub rate limit safety buffer', {
+        reason: error.message,
       })
+      break
     }
   }
 
-  if (deploymentIds.length > 0) {
-    logger.info('📦 Repository code delivery sync complete', counts)
+  if (batches > 0) {
+    logger.info('📦 Repository code delivery sync complete', {
+      ...counts,
+      batches,
+      durationMs: Math.round(performance.now() - startedAt),
+    })
   }
   return counts
 }

@@ -58,11 +58,12 @@ describe('syncRepositoryCodeDeliveries', () => {
     vi.resetAllMocks()
     getGitHubRateLimitRemaining.mockReturnValue(null)
     backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockResolvedValue(0)
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([])
   })
 
   it('backfills repository IDs once before reading deployments awaiting registration', async () => {
     backfillWorkflowRunRepositoryIdsForCodeDeliveries.mockResolvedValue(1)
-    getDeploymentIdsAwaitingCodeDelivery.mockImplementation(async () => {
+    getDeploymentIdsAwaitingCodeDelivery.mockImplementationOnce(async () => {
       expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries).toHaveBeenCalledTimes(1)
       return [3]
     })
@@ -84,7 +85,7 @@ describe('syncRepositoryCodeDeliveries', () => {
 
     const counts = await syncRepositoryCodeDeliveries()
 
-    expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledWith(CODE_DELIVERY_SYNC_LIMIT)
+    expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledWith(CODE_DELIVERY_SYNC_LIMIT, [])
     expect(Object.values(counts).every((count) => count === 0)).toBe(true)
     expect(evaluateEstablishmentGrounds).not.toHaveBeenCalled()
   })
@@ -124,20 +125,22 @@ describe('syncRepositoryCodeDeliveries', () => {
   })
 
   it('evaluates grounds and establishes deployments in the given order', async () => {
-    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([3, 1, 2])
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValueOnce([3, 1]).mockResolvedValueOnce([2])
     evaluateEstablishmentGrounds.mockResolvedValue(GROUNDS)
     establishCodeDeliveryForDeployment.mockResolvedValue({ outcome: 'created', deliveryId: 1 })
 
-    const counts = await syncRepositoryCodeDeliveries(10)
+    const counts = await syncRepositoryCodeDeliveries(2)
 
-    expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledWith(10)
+    expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledTimes(3)
+    expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenNthCalledWith(2, 2, [3, 1])
+    expect(backfillWorkflowRunRepositoryIdsForCodeDeliveries).toHaveBeenCalledOnce()
     expect(establishCodeDeliveryForDeployment.mock.calls.map((call) => call[0])).toEqual([3, 1, 2])
     expect(establishCodeDeliveryForDeployment).toHaveBeenCalledWith(3, GROUNDS, { requireCompleteNaisHistory: true })
     expect(counts.created).toBe(3)
   })
 
   it('counts each outcome and skips deployments without grounds', async () => {
-    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([1, 2, 3, 4])
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValueOnce([1, 2, 3, 4])
     evaluateEstablishmentGrounds.mockResolvedValueOnce(null).mockResolvedValue(GROUNDS)
     establishCodeDeliveryForDeployment
       .mockResolvedValueOnce({ outcome: 'linked', deliveryId: 1 })
@@ -151,14 +154,33 @@ describe('syncRepositoryCodeDeliveries', () => {
   })
 
   it('continues with the next deployment when one fails', async () => {
-    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValue([1, 2])
+    getDeploymentIdsAwaitingCodeDelivery.mockResolvedValueOnce([1]).mockResolvedValueOnce([2])
     evaluateEstablishmentGrounds.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(GROUNDS)
     establishCodeDeliveryForDeployment.mockResolvedValue({ outcome: 'created', deliveryId: 2 })
 
     const counts = await syncRepositoryCodeDeliveries()
 
     expect(counts).toMatchObject({ failed: 1, created: 1 })
+    expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenNthCalledWith(2, CODE_DELIVERY_SYNC_LIMIT, [1])
     expect(establishCodeDeliveryForDeployment).toHaveBeenCalledWith(2, GROUNDS, { requireCompleteNaisHistory: true })
+  })
+
+  it('finishes the current deployment but leaves unstarted work for the next round at the time limit', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    try {
+      getDeploymentIdsAwaitingCodeDelivery.mockResolvedValueOnce([1, 2])
+      evaluateEstablishmentGrounds.mockImplementation(async () => {
+        clock.mockReturnValue(60_000)
+        return GROUNDS
+      })
+      establishCodeDeliveryForDeployment.mockResolvedValue({ outcome: 'created', deliveryId: 1 })
+
+      expect(await syncRepositoryCodeDeliveries()).toMatchObject({ created: 1 })
+      expect(evaluateEstablishmentGrounds).toHaveBeenCalledExactlyOnceWith(1)
+      expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledOnce()
+    } finally {
+      clock.mockRestore()
+    }
   })
 })
 

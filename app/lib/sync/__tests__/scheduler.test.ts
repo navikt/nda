@@ -7,6 +7,7 @@ const {
   getAllMonitoredApplications,
   cleanupOldSyncJobs,
   repositoryAssessmentLockKey,
+  repositoryRegistrationLockKey,
   syncRepositoryCodeDeliveryAssessmentSnapshots,
   syncRepositoryCodeDeliveries,
   reverifyPendingChecks,
@@ -23,6 +24,7 @@ const {
   getAllMonitoredApplications: vi.fn(),
   cleanupOldSyncJobs: vi.fn(),
   repositoryAssessmentLockKey: 839_201_473,
+  repositoryRegistrationLockKey: 839_201_474,
   syncRepositoryCodeDeliveryAssessmentSnapshots: vi.fn(),
   syncRepositoryCodeDeliveries: vi.fn(),
   reverifyPendingChecks: vi.fn(),
@@ -37,6 +39,7 @@ const {
 vi.mock('~/db/connection.server', () => ({
   withSyncClient,
   REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY: repositoryAssessmentLockKey,
+  REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY: repositoryRegistrationLockKey,
 }))
 vi.mock('~/db/sibling-verification.server', () => ({
   getBlockingSiblingCandidates: vi.fn().mockResolvedValue([]),
@@ -156,6 +159,7 @@ describe('syncNewDeploymentsWithLock', () => {
     expect(archiveChecksForNewDeployments).toHaveBeenCalledAfter(cacheCheckLogsWithLock)
     expect(archiveChecksForNewDeployments).toHaveBeenCalledBefore(cleanupOldSnapshots)
     expect(syncRepositoryCodeDeliveryAssessmentSnapshots).not.toHaveBeenCalled()
+    expect(syncRepositoryCodeDeliveries).not.toHaveBeenCalled()
   })
 
   it('schedules repository assessments independently and reschedules after contention or failure', async () => {
@@ -168,6 +172,7 @@ describe('syncNewDeploymentsWithLock', () => {
     let assessmentLockAttempts = 0
     withSyncClient.mockImplementation(async (run, lockKey) => {
       if (lockKey === undefined) return main
+      if (lockKey === repositoryRegistrationLockKey) return run()
       expect(lockKey).toBe(repositoryAssessmentLockKey)
       return ++assessmentLockAttempts === 1 ? null : run()
     })
@@ -179,8 +184,9 @@ describe('syncNewDeploymentsWithLock', () => {
       startPeriodicSync()
       await vi.advanceTimersByTimeAsync(10_000)
 
-      expect(withSyncClient).toHaveBeenCalledTimes(2)
+      expect(withSyncClient).toHaveBeenCalledTimes(3)
       expect(syncRepositoryCodeDeliveryAssessmentSnapshots).not.toHaveBeenCalled()
+      expect(syncRepositoryCodeDeliveries).toHaveBeenCalledOnce()
 
       await vi.advanceTimersByTimeAsync(60_000)
       expect(syncRepositoryCodeDeliveryAssessmentSnapshots).toHaveBeenCalledOnce()
@@ -191,7 +197,8 @@ describe('syncNewDeploymentsWithLock', () => {
 
       await vi.advanceTimersByTimeAsync(60_000)
       expect(syncRepositoryCodeDeliveryAssessmentSnapshots).toHaveBeenCalledTimes(2)
-      expect(withSyncClient).toHaveBeenCalledTimes(4)
+      expect(syncRepositoryCodeDeliveries).toHaveBeenCalledTimes(3)
+      expect(withSyncClient).toHaveBeenCalledTimes(7)
     } finally {
       finishMain()
       await vi.advanceTimersByTimeAsync(0)
