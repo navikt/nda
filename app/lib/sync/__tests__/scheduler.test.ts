@@ -114,7 +114,7 @@ describe('syncNewDeploymentsWithLock', () => {
     expect(order).toEqual(['legacy', 'apply'])
     expect(result).toMatchObject({
       success: true,
-      result: { newCount: 2, naisApplyActivityCount: 3 },
+      result: { newCount: 2, naisApplyActivityCount: 3, naisSourcesComplete: true },
     })
   })
 
@@ -132,7 +132,7 @@ describe('syncNewDeploymentsWithLock', () => {
 
     await expect(syncNewDeploymentsWithLock(7, 'team', 'prod', 'app')).resolves.toMatchObject({
       success: true,
-      result: { newCount: 2, naisApplyActivityCount: 0 },
+      result: { newCount: 2, naisApplyActivityCount: 0, naisSourcesComplete: false },
     })
 
     expect(loggerError).toHaveBeenCalledOnce()

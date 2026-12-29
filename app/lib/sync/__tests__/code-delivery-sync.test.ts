@@ -109,7 +109,9 @@ describe('syncRepositoryCodeDeliveries', () => {
 
     expect(await syncRepositoryCodeDeliveries()).toMatchObject({ created: 1, failed: 0 })
     expect(evaluateEstablishmentGrounds).toHaveBeenCalledExactlyOnceWith(3)
-    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledExactlyOnceWith(3, GROUNDS)
+    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledExactlyOnceWith(3, GROUNDS, {
+      requireCompleteNaisHistory: true,
+    })
   })
 
   it('leaves the current deployment unmodified if GitHub lookups hit the reserve', async () => {
@@ -130,7 +132,7 @@ describe('syncRepositoryCodeDeliveries', () => {
 
     expect(getDeploymentIdsAwaitingCodeDelivery).toHaveBeenCalledWith(10)
     expect(establishCodeDeliveryForDeployment.mock.calls.map((call) => call[0])).toEqual([3, 1, 2])
-    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledWith(3, GROUNDS)
+    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledWith(3, GROUNDS, { requireCompleteNaisHistory: true })
     expect(counts.created).toBe(3)
   })
 
@@ -156,7 +158,7 @@ describe('syncRepositoryCodeDeliveries', () => {
     const counts = await syncRepositoryCodeDeliveries()
 
     expect(counts).toMatchObject({ failed: 1, created: 1 })
-    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledWith(2, GROUNDS)
+    expect(establishCodeDeliveryForDeployment).toHaveBeenCalledWith(2, GROUNDS, { requireCompleteNaisHistory: true })
   })
 })
 

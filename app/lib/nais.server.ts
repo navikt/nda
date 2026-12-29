@@ -553,6 +553,7 @@ export async function fetchNewDeployments(
   })
 
   const newDeployments: NaisDeployment[] = []
+  const requestedCursors = new Set<string>()
   let after: string | undefined
   let pageCount = 0
   let hasMore = true
@@ -574,8 +575,7 @@ export async function fetchNewDeployments(
       })
 
       if (!response.team?.environment?.application) {
-        logger.warn('⚠️  Application not found or no access')
-        break
+        throw new NaisResourceNotFoundError(`Application not found in Nais: ${teamSlug}/${environmentName}/${appName}`)
       }
 
       const deployments = response.team.environment.application.deployments
@@ -593,6 +593,12 @@ export async function fetchNewDeployments(
       if (!stoppedEarly) {
         after = deployments.pageInfo.endCursor
         hasMore = deployments.pageInfo.hasNextPage
+        if (hasMore) {
+          if (!after?.trim() || requestedCursors.has(after)) {
+            throw new Error('Nais incremental deployment pagination did not advance')
+          }
+          requestedCursors.add(after)
+        }
       }
     }
 
