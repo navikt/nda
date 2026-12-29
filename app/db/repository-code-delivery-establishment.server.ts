@@ -8,6 +8,23 @@ import {
 import { enqueueRepositoryCodeDeliveryAssessmentSync } from './repository-code-delivery-assessment-sync.server'
 import { repositoryCodeDeliveryPredecessorSql } from './repository-code-delivery-predecessor-sql'
 
+const repositoryNaisHistoryWatermarksSql = `
+  SELECT r.id AS repository_id,
+         MIN(LEAST(ma.nais_history_complete_before, (
+           SELECT MIN(e.created_at)
+           FROM nais_apply_activity_events e
+           WHERE e.monitored_app_id = ma.id
+             AND e.github_actor_claims ->> 'repositoryID' = r.github_repo_id::text
+             AND (e.materialized_at IS NULL OR e.materialization_retry_at IS NOT NULL)
+         ))) AS complete_before
+  FROM repositories r
+  JOIN application_repositories ar ON ar.github_repo_id = r.github_repo_id
+  JOIN monitored_applications ma ON ma.id = ar.monitored_app_id
+  WHERE ma.is_active AND ar.status IN ('active', 'historical')
+  GROUP BY r.id
+  HAVING COUNT(*) = COUNT(ma.nais_history_complete_before)
+`
+
 export type UnresolvedReason =
   | 'ancestry_unknown'
   | 'ancestry_diverged'
@@ -38,6 +55,7 @@ interface DeploymentRow {
 export async function establishCodeDeliveryForDeployment(
   deploymentId: number,
   grounds: EstablishmentGrounds,
+  options?: { requireCompleteNaisHistory: boolean },
 ): Promise<EstablishmentOutcome> {
   if (!Number.isSafeInteger(deploymentId) || deploymentId <= 0) {
     throw new Error('Deployment ID must be a positive integer')
@@ -61,6 +79,18 @@ export async function establishCodeDeliveryForDeployment(
     const deployment = deployments[0]
     if (!deployment || deployment.repository_id !== repositoryId) {
       throw new Error(`Deployment ${deploymentId} changed repository identity during establishment`)
+    }
+    if (options?.requireCompleteNaisHistory) {
+      const { rowCount } = await client.query(
+        `WITH watermarks AS (${repositoryNaisHistoryWatermarksSql})
+         SELECT 1 FROM deployments d
+         JOIN watermarks w ON w.repository_id = d.repository_id
+         JOIN monitored_applications ma ON ma.id = d.monitored_app_id
+         WHERE d.id = $1 AND d.created_at < w.complete_before
+           AND (NOT ma.is_active OR d.created_at < ma.nais_history_complete_before)`,
+        [deploymentId],
+      )
+      if (rowCount !== 1) return { outcome: 'stale_grounds' }
     }
     if (deployment.repository_code_delivery_id !== null) {
       await linkDeploymentToRepositoryCodeDeliveryInTransaction(
@@ -156,11 +186,14 @@ export async function getEstablishmentContext(deploymentId: number): Promise<Est
 
 export async function getDeploymentIdsAwaitingCodeDelivery(limit: number): Promise<number[]> {
   const { rows } = await pool.query<{ id: number }>(
-    `SELECT d.id
+    `WITH watermarks AS (${repositoryNaisHistoryWatermarksSql})
+     SELECT d.id
      FROM deployments d
+     JOIN watermarks w ON w.repository_id = d.repository_id
      JOIN monitored_applications ma ON ma.id = d.monitored_app_id
      LEFT JOIN repository_code_delivery_unresolved u ON u.deployment_id = d.id AND u.resolved_at IS NULL
-     WHERE d.repository_id IS NOT NULL
+     WHERE d.created_at < w.complete_before
+       AND (NOT ma.is_active OR d.created_at < ma.nais_history_complete_before)
        AND d.repository_code_delivery_id IS NULL
        AND d.commit_sha ~ '^[0-9a-fA-F]{40}$'
        AND (u.deployment_id IS NULL

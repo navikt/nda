@@ -53,6 +53,22 @@ async function waitForBlockedQuery(queryText: string): Promise<void> {
 }
 
 describe('NAIS sync lease', () => {
+  it('uses the job start as the app checkpoint and retains it after a partial round', async () => {
+    const app = await createMonitoredApplication({
+      team_slug: 'lease-team',
+      environment_name: 'prod-gcp',
+      app_name: 'lease-checkpoint-app',
+    })
+    const completeJob = await createNaisSyncJob(app.id)
+    const { rows } = await pool.query<{ started_at: Date }>('SELECT started_at FROM sync_jobs WHERE id = $1', [
+      completeJob,
+    ])
+    expect(await completeNaisSyncJob(completeJob, { naisSourcesComplete: true }, 'NAIS sync complete')).toBe(true)
+    const partialJob = await createNaisSyncJob(app.id)
+    expect(await completeNaisSyncJob(partialJob, { naisSourcesComplete: false }, 'Partial Nais sync')).toBe(true)
+    expect((await getMonitoredApplicationById(app.id))?.nais_history_complete_before).toEqual(rows[0].started_at)
+  })
+
   it('sets the full-history marker only for a job with a current lease', async () => {
     const app = await createMonitoredApplication({
       team_slug: 'lease-team',

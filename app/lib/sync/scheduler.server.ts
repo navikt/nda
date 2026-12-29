@@ -74,6 +74,8 @@ export async function syncNewDeploymentsWithLock(
       return {
         ...legacySync.value,
         naisApplyActivityCount: applyActivitySync.status === 'fulfilled' ? applyActivitySync.value : 0,
+        naisSourcesComplete:
+          legacySync.value.initialHistorySyncStatus !== 'pending' && applyActivitySync.status === 'fulfilled',
       }
     },
   )

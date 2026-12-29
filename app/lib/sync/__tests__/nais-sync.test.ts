@@ -108,6 +108,7 @@ const monitoredApp: MonitoredApplication = {
   slack_deploy_notify_enabled_at: null,
   not_found_in_nais_at: null,
   initial_nais_history_synced_at: null,
+  nais_history_complete_before: null,
   created_at: new Date('2026-01-01T00:00:00Z'),
   updated_at: new Date('2026-01-01T00:00:00Z'),
 }
@@ -222,10 +223,12 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
   })
 
   it('uses incremental sync after initial history is complete', async () => {
+    const completeBefore = new Date('2026-10-11T00:00:00Z')
     vi.mocked(getLatestDeploymentForApp).mockResolvedValue({ nais_deployment_id: 'deployment-1' } as never)
     vi.mocked(getMonitoredApplicationById).mockResolvedValue({
       ...monitoredApp,
       initial_nais_history_synced_at: new Date('2026-10-10T00:00:00Z'),
+      nais_history_complete_before: completeBefore,
     })
     vi.mocked(fetchNewDeployments).mockResolvedValue({ deployments: [], stoppedEarly: false })
 
@@ -233,6 +236,7 @@ describe('syncNewDeploymentsFromNais initial full sync', () => {
 
     expect(result).toEqual({ newCount: 0, alertsCreated: 0, stoppedEarly: false })
     expect(fetchApplicationDeployments).not.toHaveBeenCalled()
+    expect(getLatestDeploymentForApp).toHaveBeenCalledWith(monitoredApp.id, completeBefore)
     expect(fetchNewDeployments).toHaveBeenCalledOnce()
   })
 
@@ -561,10 +565,14 @@ describe('syncNaisApplyActivityFromNais', () => {
   })
 
   it('uses an overlap window for incremental polling', async () => {
+    vi.mocked(getMonitoredApplicationById).mockResolvedValue({
+      ...monitoredApp,
+      nais_history_complete_before: new Date('2026-10-14T12:00:00Z'),
+    })
     vi.mocked(getNaisApplyActivitySyncState).mockResolvedValue({
       last_activity_created_at: new Date('2026-10-14T12:00:00Z'),
       initial_history_synced_at: new Date('2026-10-14T12:00:00Z'),
-      last_synced_at: new Date('2026-10-14T12:00:00Z'),
+      last_synced_at: new Date('2026-10-15T12:00:00Z'),
       last_attempt_at: new Date('2026-10-14T12:00:00Z'),
       last_error: null,
     })

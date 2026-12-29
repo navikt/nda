@@ -58,7 +58,9 @@ export async function syncRepositoryCodeDeliveries(
         counts.skipped++
         continue
       }
-      const result = await establishCodeDeliveryForDeployment(deploymentId, grounds)
+      const result = await establishCodeDeliveryForDeployment(deploymentId, grounds, {
+        requireCompleteNaisHistory: true,
+      })
       counts[result.outcome]++
     } catch (error) {
       if (error instanceof GitHubRateLimitSafetyBufferReachedError) {

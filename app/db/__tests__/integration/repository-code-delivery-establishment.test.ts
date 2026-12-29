@@ -8,7 +8,7 @@ import {
   getDeploymentIdsAwaitingCodeDelivery,
   getEstablishmentContext,
 } from '../../repository-code-delivery-establishment.server'
-import { seedApp, seedDeployment, seedRepository, truncateAllTables } from './helpers'
+import { seedApp, seedApplicationRepository, seedDeployment, seedRepository, truncateAllTables } from './helpers'
 
 const SHA_100 = '1'.repeat(40)
 const SHA_101 = '2'.repeat(40)
@@ -44,6 +44,20 @@ async function createRepository(options: { tracking?: boolean; githubRepoId?: st
 
 async function createApp(name: string) {
   return seedApp(pool, { teamSlug: 'team-fjord', appName: name, environment: 'prod-gcp' })
+}
+
+async function linkApp(appId: number, githubRepoId = '900', status: 'active' | 'historical' = 'active') {
+  await seedApplicationRepository(pool, {
+    monitoredAppId: appId,
+    githubOwner: 'navikt',
+    githubRepo: `repo-${githubRepoId}`,
+    githubRepoId,
+    status,
+  })
+}
+
+async function setHistoryCheckpoint(appId: number, before = new Date('2099-01-01T00:00:00Z')) {
+  await pool.query('UPDATE monitored_applications SET nais_history_complete_before = $2 WHERE id = $1', [appId, before])
 }
 
 async function createDeployment(options: {
@@ -244,6 +258,8 @@ describe('establishCodeDeliveryForDeployment', () => {
       commitSha: SHA_100,
       createdAt: new Date('2026-10-01T10:00:00Z'),
     })
+    await linkApp(appId)
+    await setHistoryCheckpoint(appId)
     expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toContain(older)
     expect((await getEstablishmentContext(older))?.latestDeliveryHeadSha).toBeNull()
     await establish(older)
@@ -651,10 +667,97 @@ describe('deployment repository comparison', () => {
 describe('getDeploymentIdsAwaitingCodeDelivery', () => {
   const DAY = 24 * 60 * 60 * 1000
 
+  it('invalidates only the affected repo when a newly linked app lacks a checkpoint', async () => {
+    const boundary = new Date('2026-12-29T08:00:00Z')
+    const repositoryId = await createRepository()
+    const otherRepositoryId = await createRepository({ githubRepoId: '901' })
+    const appId = await createApp('app-a')
+    const newAppId = await createApp('app-b')
+    const inactiveAppId = await createApp('inactive-app')
+    await pool.query('UPDATE monitored_applications SET is_active = FALSE WHERE id = $1', [inactiveAppId])
+    await linkApp(appId)
+    await linkApp(appId, '901')
+    await linkApp(inactiveAppId, '900', 'historical')
+    await setHistoryCheckpoint(appId, boundary)
+
+    const before = new Date(boundary.getTime() - 1)
+    const candidate = await createDeployment({
+      appId,
+      appName: 'app-a',
+      repositoryId,
+      commitSha: SHA_100,
+      createdAt: before,
+    })
+    const other = await createDeployment({
+      appId,
+      appName: 'app-a',
+      repositoryId: otherRepositoryId,
+      commitSha: SHA_100,
+      createdAt: before,
+    })
+    await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_101, createdAt: boundary })
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([candidate, other])
+
+    await linkApp(newAppId, '900', 'historical')
+    const older = await createDeployment({
+      appId: newAppId,
+      appName: 'app-b',
+      repositoryId,
+      commitSha: SHA_102,
+      createdAt: new Date(before.getTime() - 1),
+    })
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([other])
+    expect(
+      await establishCodeDeliveryForDeployment(candidate, await confirmed(candidate), {
+        requireCompleteNaisHistory: true,
+      }),
+    ).toEqual({ outcome: 'stale_grounds' })
+
+    await setHistoryCheckpoint(newAppId, before)
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([older, other])
+
+    await setHistoryCheckpoint(newAppId, boundary)
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([older, candidate, other])
+  })
+
+  it('does not use a repo without monitored links or cross a pending Apply event for that repo', async () => {
+    const boundary = new Date('2026-12-29T08:00:00Z')
+    const activityAt = new Date('2026-12-29T07:00:00Z')
+    const repositoryId = await createRepository()
+    const appId = await createApp('app-a')
+    const candidate = await createDeployment({
+      appId,
+      appName: 'app-a',
+      repositoryId,
+      commitSha: SHA_100,
+      createdAt: activityAt,
+    })
+    await setHistoryCheckpoint(appId, boundary)
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([])
+    await linkApp(appId)
+    await pool.query(
+      `INSERT INTO nais_apply_activity_events (
+         monitored_app_id, activity_log_id, created_at, actor, message, resource_name, team_slug, github_actor_claims,
+         changed_fields, materialized_at, materialization_retry_at
+       ) VALUES ($1, 'apply-retry', $2, 'actor', 'message', 'app-a', 'team-fjord', '{"repositoryID":"900"}',
+         '[]', NOW(), NOW())`,
+      [appId, activityAt],
+    )
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([])
+    await pool.query(
+      'UPDATE nais_apply_activity_events SET materialization_retry_at = NULL WHERE monitored_app_id = $1',
+      [appId],
+    )
+    expect(await getDeploymentIdsAwaitingCodeDelivery(100)).toEqual([candidate])
+  })
+
   it('returns historical and new unlinked full-SHA deployments across repositories in creation order per repository', async () => {
     const repositoryId = await createRepository()
     const legacy = await createRepository({ tracking: false, githubRepoId: '901' })
     const appId = await createApp('app-a')
+    await linkApp(appId)
+    await linkApp(appId, '901')
+    await setHistoryCheckpoint(appId)
     const old = await createDeployment({
       appId,
       appName: 'app-a',
@@ -696,6 +799,8 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
   it('respects the limit', async () => {
     const repositoryId = await createRepository()
     const appId = await createApp('app-a')
+    await linkApp(appId)
+    await setHistoryCheckpoint(appId)
     for (const [index, sha] of [SHA_100, SHA_101, SHA_102].entries()) {
       await createDeployment({
         appId,
@@ -712,6 +817,8 @@ describe('getDeploymentIdsAwaitingCodeDelivery', () => {
   it('excludes open unresolved deployments but retries stale unknown ones', async () => {
     const repositoryId = await createRepository()
     const appId = await createApp('app-a')
+    await linkApp(appId)
+    await setHistoryCheckpoint(appId)
     const diverged = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_100 })
     const unknownFresh = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_101 })
     const unknownStale = await createDeployment({ appId, appName: 'app-a', repositoryId, commitSha: SHA_102 })
