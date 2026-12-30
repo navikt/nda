@@ -43,8 +43,7 @@ export async function searchUsers(query: string): Promise<UserLookupResult[]> {
 }
 
 export type UserLookupResolution =
-  | { ok: true; navIdent: string; displayName: string; email: string | null }
-  | { ok: false; error: string }
+  { ok: true; navIdent: string; displayName: string; email: string | null } | { ok: false; error: string }
 
 export interface UserLookupErrorMessages {
   unavailable: string

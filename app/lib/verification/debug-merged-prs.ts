@@ -17,10 +17,7 @@ interface DeploymentEvidence {
 }
 
 type MergedPrDeliveryClassification =
-  | 'deployed_as_current_pr'
-  | 'deployed_as_nearby_pr'
-  | 'deployed_by_commit_sha'
-  | 'not_observed_in_deployments'
+  'deployed_as_current_pr' | 'deployed_as_nearby_pr' | 'deployed_by_commit_sha' | 'not_observed_in_deployments'
 
 interface MergedPrDeliveryResult {
   number: number

@@ -5,11 +5,13 @@ This project uses [node-pg-migrate](https://salsita.github.io/node-pg-migrate/) 
 ## Quick Start
 
 ### Run all pending migrations
+
 ```bash
 pnpm run db:migrate
 ```
 
 ### Check migration status
+
 ```bash
 # node-pg-migrate doesn't have a 'status' command
 # To see what's applied, query the database:
@@ -17,6 +19,7 @@ psql $DATABASE_URL -c "SELECT * FROM pgmigrations ORDER BY run_on;"
 ```
 
 ### Create a new migration
+
 ```bash
 pnpm run db:migrate:create my-new-migration
 ```
@@ -24,6 +27,7 @@ pnpm run db:migrate:create my-new-migration
 This creates a file: `app/db/migrations/TIMESTAMP_my-new-migration.sql`
 
 ### Rollback last migration
+
 ```bash
 pnpm run db:migrate:down
 ```
@@ -31,11 +35,13 @@ pnpm run db:migrate:down
 ## Migration Files
 
 Migrations are stored in `app/db/migrations/` with format:
+
 ```
 TIMESTAMP_migration-name.sql
 ```
 
 Example:
+
 ```
 1738255000000_initial-schema.sql
 1738256400000_add-branch-and-merge-info.sql
@@ -45,6 +51,7 @@ Example:
 ## Writing Migrations
 
 ### SQL-only migrations (recommended)
+
 ```sql
 -- Up migration
 ALTER TABLE deployments ADD COLUMN new_field VARCHAR(255);
@@ -55,16 +62,18 @@ ALTER TABLE deployments ADD COLUMN new_field VARCHAR(255);
 ```
 
 ### JavaScript migrations (for complex logic)
+
 Create as `.js` file instead:
+
 ```javascript
 export async function up(pgm) {
   pgm.addColumn('deployments', {
-    new_field: { type: 'varchar(255)' }
-  });
+    new_field: { type: 'varchar(255)' },
+  })
 }
 
 export async function down(pgm) {
-  pgm.dropColumn('deployments', 'new_field');
+  pgm.dropColumn('deployments', 'new_field')
 }
 ```
 
@@ -75,6 +84,7 @@ node-pg-migrate creates a `pgmigrations` table to track applied migrations.
 ## Environment
 
 Migrations use the `DATABASE_URL` environment variable from `.env`:
+
 ```
 DATABASE_URL=postgresql://user:password@localhost:5432/dbname
 ```
@@ -82,6 +92,7 @@ DATABASE_URL=postgresql://user:password@localhost:5432/dbname
 ## Configuration
 
 See `.node-pg-migrate.json` for configuration:
+
 ```json
 {
   "database-url-var": "DATABASE_URL",
@@ -103,6 +114,7 @@ See `.node-pg-migrate.json` for configuration:
 ## Deployment
 
 In production, run migrations before starting the app:
+
 ```bash
 pnpm run db:migrate && pnpm start
 ```

@@ -65,9 +65,7 @@ function describeComputePartialResult(
 }
 
 type ComputeJobLike =
-  | { status: string; id: number; result?: { errors?: number; appsSkippedLocked?: number } | null }
-  | null
-  | undefined
+  { status: string; id: number; result?: { errors?: number; appsSkippedLocked?: number } | null } | null | undefined
 
 export function deriveComputeJobState(job: ComputeJobLike): {
   activeJobId: number | null

@@ -26,11 +26,7 @@ const repositoryNaisHistoryWatermarksSql = `
 `
 
 export type UnresolvedReason =
-  | 'ancestry_unknown'
-  | 'ancestry_diverged'
-  | 'ancestry_behind'
-  | 'source_unauthorized'
-  | 'source_unknown'
+  'ancestry_unknown' | 'ancestry_diverged' | 'ancestry_behind' | 'source_unauthorized' | 'source_unknown'
 
 export type EstablishmentGrounds =
   | { confirmed: true; baseSha: string | null; headSha: string }

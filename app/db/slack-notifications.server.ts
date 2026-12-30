@@ -36,8 +36,7 @@ interface SlackInteraction {
 }
 
 type SlackNotificationTarget =
-  | { deploymentId: number; monitoredAppId?: number | null }
-  | { deploymentId?: number | null; monitoredAppId: number }
+  { deploymentId: number; monitoredAppId?: number | null } | { deploymentId?: number | null; monitoredAppId: number }
 
 export async function createSlackNotification(
   data: SlackNotificationTarget & {

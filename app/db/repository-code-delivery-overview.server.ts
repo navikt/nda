@@ -276,12 +276,7 @@ export interface RepositoryCodeDeliveryEvidence {
 const REPOSITORY_CODE_DELIVERY_EVIDENCE_PAGE_SIZE = 25
 
 export type RepositoryCodeDeliverySortKey =
-  | 'first_deployed_at'
-  | 'created_at'
-  | 'base_sha'
-  | 'head_sha'
-  | 'deployment_count'
-  | 'app_names'
+  'first_deployed_at' | 'created_at' | 'base_sha' | 'head_sha' | 'deployment_count' | 'app_names'
 
 export type RepositoryCodeDeliverySortDirection = 'ascending' | 'descending'
 
