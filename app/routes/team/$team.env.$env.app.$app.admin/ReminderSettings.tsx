@@ -11,7 +11,7 @@ import {
   VStack,
 } from '@navikt/ds-react'
 import { Form } from 'react-router'
-import { SLACK_CHANNEL_INVITE_HINT } from '~/lib/slack/config-setting-keys'
+import { SLACK_CHANNEL_NAME_OR_ID_HINT } from '~/lib/slack/config-setting-keys'
 import type { Route } from '../+types/$team.env.$env.app.$app.admin'
 import { SlackHistoryLink } from './SlackHistoryLink'
 
@@ -49,7 +49,7 @@ export function ReminderSettings({ app }: ReminderSettingsProps) {
               label="Slack-kanal for purringer"
               name="reminder_channel_id"
               defaultValue={app.reminder_channel_id || ''}
-              description={SLACK_CHANNEL_INVITE_HINT}
+              description={SLACK_CHANNEL_NAME_OR_ID_HINT}
               size="small"
               style={{ maxWidth: '300px' }}
             />

@@ -25,7 +25,7 @@ import {
 } from '~/lib/audit-report-manual-deployments'
 import { isAuditReportAssessmentModel } from '~/lib/audit-report-model'
 import { requireUser } from '~/lib/auth.server'
-import { canAccessAppAdmin } from '~/lib/authorization.server'
+import { canAccessAppAdmin, requireAppAdminAccess } from '~/lib/authorization.server'
 import { endOfDay, parseLocalDate } from '~/lib/date-utils'
 import { getFormString, isValidSlackChannel } from '~/lib/form-validators'
 import { logger } from '~/lib/logger.server'
@@ -36,7 +36,10 @@ import {
   type ReportPeriodType,
   resolvePeriod,
 } from '~/lib/report-periods'
+import { requireTeamEnvAppParams } from '~/lib/route-params.server'
 import type { SlackConfigSettingKey } from '~/lib/slack/config-setting-keys'
+import { isSlackDeployChannelId } from '~/lib/slack/deploy-channel'
+import { getSlackDeployChannelCheck } from '~/lib/slack/deploy-channel.server'
 import { serializeUserLookups } from '~/lib/user-display'
 
 class AppNotFoundError extends Error {}
@@ -141,10 +144,19 @@ async function updateSlackSettingWithAudit(params: {
   } = params
 
   try {
-    await withTransaction(async (client) => {
+    return await withTransaction(async (client) => {
       const currentApp = await getMonitoredApplicationById(appId, client)
       if (!currentApp) {
         throw new AppNotFoundError()
+      }
+
+      if (settingKey === 'slack_deploy_notify_enabled') {
+        if (enabled && !channelId) {
+          return { error: 'Oppgi en Slack-kanal for å aktivere deployvarsler.' }
+        }
+        if (channelId && channelId !== currentApp[channelField] && !isSlackDeployChannelId(channelId)) {
+          return { error: 'Bruk kanal-ID fra Slack (for eksempel C01234567) i stedet for kanalnavn.' }
+        }
       }
 
       await updateMonitoredApplication(
@@ -166,6 +178,7 @@ async function updateSlackSettingWithAudit(params: {
           client,
         )
       }
+      return {}
     })
   } catch (err) {
     if (err instanceof AppNotFoundError) {
@@ -173,15 +186,16 @@ async function updateSlackSettingWithAudit(params: {
     }
     throw err
   }
-
-  return {}
 }
 
-export async function action({ request }: { request: Request; params: Record<string, string | undefined> }) {
-  const user = await requireUser(request)
-
+export async function action({ request, params }: { request: Request; params: Record<string, string | undefined> }) {
   const formData = await request.formData()
   const action = formData.get('action') as string
+  if (action === 'check_slack_deploy_channel') {
+    const { app } = await requireAppAdminAccess(request, requireTeamEnvAppParams(params))
+    return { slackChannelCheck: await getSlackDeployChannelCheck(app, true) }
+  }
+  const user = await requireUser(request)
   const appId = parseInt(formData.get('app_id') as string, 10)
   const assessmentModel = getFormString(formData, 'assessment_model') ?? 'application'
   if (
@@ -469,12 +483,8 @@ export async function action({ request }: { request: Request; params: Record<str
   }
 
   if (action === 'update_slack_deploy_config') {
-    const slackDeployChannelId = (formData.get('slack_deploy_channel_id') as string)?.trim() || null
+    const slackDeployChannelId = getFormString(formData, 'slack_deploy_channel_id') || null
     const slackDeployNotifyEnabled = formData.get('slack_deploy_notify_enabled') === 'true'
-
-    if (slackDeployChannelId && !isValidSlackChannel(slackDeployChannelId)) {
-      return { error: 'Ugyldig kanal-format. Bruk kanal-ID (C01234567) eller kanalnavn (#kanal-navn)' }
-    }
 
     const result = await updateSlackSettingWithAudit({
       appId,

@@ -3,6 +3,8 @@ import { toDateString } from '~/lib/date-utils'
 
 const {
   mockRequireUser,
+  mockRequireAppAdminAccess,
+  mockGetSlackDeployChannelCheck,
   mockCanAccessAppAdmin,
   mockGetMonitoredApplicationById,
   mockUpdateMonitoredApplication,
@@ -16,6 +18,8 @@ const {
   mockTransactionClientQuery,
 } = vi.hoisted(() => ({
   mockRequireUser: vi.fn(),
+  mockRequireAppAdminAccess: vi.fn(),
+  mockGetSlackDeployChannelCheck: vi.fn(),
   mockCanAccessAppAdmin: vi.fn(),
   mockGetMonitoredApplicationById: vi.fn(),
   mockUpdateMonitoredApplication: vi.fn(),
@@ -34,7 +38,11 @@ vi.mock('~/db/audit-reports/repository-data.server', () => ({
   getRepositoryAuditReportData: mockGetRepositoryAuditReportData,
 }))
 
-vi.mock('~/lib/authorization.server', () => ({ canAccessAppAdmin: mockCanAccessAppAdmin }))
+vi.mock('~/lib/authorization.server', () => ({
+  canAccessAppAdmin: mockCanAccessAppAdmin,
+  requireAppAdminAccess: mockRequireAppAdminAccess,
+}))
+vi.mock('~/lib/slack/deploy-channel.server', () => ({ getSlackDeployChannelCheck: mockGetSlackDeployChannelCheck }))
 
 vi.mock('~/db/app-settings.server', () => ({
   recordAppConfigAuditLog: mockRecordAppConfigAuditLog,
@@ -107,9 +115,58 @@ function buildRequest(fields: Record<string, string>): Request {
 }
 
 describe('admin actions - Slack config toggles', () => {
+  it('refreshes only the saved channel of the app the user can administer', async () => {
+    const app = { id: 42, slack_deploy_notify_enabled: true, slack_deploy_channel_id: 'C01234567' }
+    const params = { team: 'proaktiv', env: 'prod-gcp', app: 'vise-api' }
+    mockRequireAppAdminAccess.mockResolvedValue({ app })
+    mockGetSlackDeployChannelCheck.mockResolvedValue({ status: 'member', checkedAt: '2026-12-26T14:11:00Z' })
+    const action = await getAction()
+    const request = buildRequest({
+      action: 'check_slack_deploy_channel',
+      app_id: '999',
+      slack_deploy_channel_id: 'C99999999',
+    })
+
+    expect(await action({ request, params })).toEqual({
+      slackChannelCheck: { status: 'member', checkedAt: '2026-12-26T14:11:00Z' },
+    })
+    expect(mockRequireAppAdminAccess).toHaveBeenCalledWith(request, params)
+    expect(mockGetSlackDeployChannelCheck).toHaveBeenCalledWith(app, true)
+  })
+
+  it.each([
+    ['#ny-kanal', false],
+    ['#gammel-kanal', true],
+    ['G01234567', true],
+  ])('accepts a channel ID or the unchanged legacy channel, but not a new name (%s)', async (channel, accepted) => {
+    mockGetMonitoredApplicationById.mockResolvedValue({
+      slack_deploy_notify_enabled: true,
+      slack_deploy_channel_id: '#gammel-kanal',
+    })
+    const action = await getAction()
+    const result = await action({
+      request: buildRequest({
+        action: 'update_slack_deploy_config',
+        app_id: '42',
+        slack_deploy_notify_enabled: 'true',
+        slack_deploy_channel_id: channel,
+      }),
+      params: {},
+    })
+    if (accepted) {
+      expect(result).toEqual({ success: 'Deployment-varsler oppdatert!' })
+      expect(mockUpdateMonitoredApplication).toHaveBeenCalled()
+    } else {
+      expect(result).toEqual({ error: expect.stringContaining('kanal-ID') })
+      expect(mockUpdateMonitoredApplication).not.toHaveBeenCalled()
+    }
+  })
+
   beforeEach(() => {
     vi.resetModules()
     mockRequireUser.mockReset()
+    mockRequireAppAdminAccess.mockReset()
+    mockGetSlackDeployChannelCheck.mockReset()
     mockCanAccessAppAdmin.mockReset()
     mockGetMonitoredApplicationById.mockReset()
     mockUpdateMonitoredApplication.mockReset()
