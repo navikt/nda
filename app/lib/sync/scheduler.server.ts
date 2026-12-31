@@ -89,7 +89,9 @@ export async function verifyDeploymentsWithLock(
   monitoredAppId: number,
   limit?: number,
   blockingCandidates: SiblingWork[] = [],
+  automatic = false,
 ) {
+  const filters = { monitored_app_id: monitoredAppId, limit, ...(automatic ? { automatic } : {}) }
   const result = await withSyncLock(
     'github_verify',
     monitoredAppId,
@@ -107,8 +109,8 @@ export async function verifyDeploymentsWithLock(
     },
     () =>
       blockingCandidates.length > 0
-        ? verifyDeploymentsFourEyes({ monitored_app_id: monitoredAppId, limit }, blockingCandidates)
-        : verifyDeploymentsFourEyes({ monitored_app_id: monitoredAppId, limit }),
+        ? verifyDeploymentsFourEyes(filters, blockingCandidates)
+        : verifyDeploymentsFourEyes(filters),
   )
   if (result.locked) {
     for (const candidate of blockingCandidates) {
@@ -186,6 +188,7 @@ export async function runPeriodicSync(): Promise<void> {
             app.id,
             VERIFY_LIMIT_PER_APP,
             blockingCandidates.filter((candidate) => candidate.monitored_app_id === app.id),
+            true,
           )
 
           if (verifyResult.success && verifyResult.result) {

@@ -1,4 +1,9 @@
 import { pool } from '~/db/connection.server'
+import {
+  PREVIOUS_DEPLOYMENT_MAX_PAGES,
+  PREVIOUS_DEPLOYMENT_PAGE_SIZE,
+  previousDeploymentCandidateSql,
+} from '~/db/previous-deployment-sql'
 import { repositoryDeploymentSql } from '~/db/repository-deployment-sql'
 import {
   NON_DIFFABLE_STATUSES_SQL,
@@ -101,8 +106,6 @@ interface PreviousDeploymentCandidate {
   fourEyesStatus: string
 }
 
-const CANDIDATE_PAGE_SIZE = 20
-const MAX_CANDIDATE_PAGES = 50
 const RATE_LIMIT_SAFETY_BUFFER = 200
 
 async function logZeroCandidateDiagnostics(
@@ -198,7 +201,7 @@ async function queryCandidates(
   offset: number,
 ): Promise<PreviousDeploymentCandidate[]> {
   const params: (number | string)[] = [currentDeploymentId, githubRepoId]
-  params.push(CANDIDATE_PAGE_SIZE)
+  params.push(PREVIOUS_DEPLOYMENT_PAGE_SIZE)
   const limitParamIndex = params.length
   params.push(offset)
   const offsetParamIndex = params.length
@@ -207,12 +210,10 @@ async function queryCandidates(
     SELECT d.id, d.commit_sha, d.created_at, d.monitored_app_id, d.four_eyes_status
     FROM deployments d
     JOIN monitored_applications ma ON ma.id = d.monitored_app_id
-    WHERE (d.created_at, d.id) < (SELECT created_at, id FROM deployments WHERE id = $1)
-      AND ${repositoryDeploymentSql('(SELECT id FROM repositories WHERE github_repo_id = $2)')}
-      AND d.commit_sha IS NOT NULL
-      AND d.four_eyes_status NOT IN (${NON_DIFFABLE_STATUSES_SQL})
-      AND d.four_eyes_status NOT IN (${UNAUTHORIZED_STATUSES_SQL})
-      AND d.commit_sha !~ '^refs/'
+    WHERE ${previousDeploymentCandidateSql(
+      '(SELECT id FROM repositories WHERE github_repo_id = $2)',
+      'SELECT created_at, id FROM deployments WHERE id = $1',
+    )}
     ORDER BY d.created_at DESC, d.id DESC LIMIT $${limitParamIndex} OFFSET $${offsetParamIndex}
   `
 
@@ -244,6 +245,7 @@ async function findAncestorCandidate(
   repo: string,
   currentCommitSha: string,
   githubRepoId: string,
+  onAncestryLookupFailed?: () => void,
 ): Promise<PreviousDeploymentResult | 'rate_limited' | null> {
   const knownGithubRepoId = toSafeGithubRepoId(githubRepoId)
   for (const candidate of candidates) {
@@ -258,6 +260,7 @@ async function findAncestorCandidate(
     const status = await getCommitAncestryStatus(owner, repo, candidate.commitSha, currentCommitSha, knownGithubRepoId)
 
     if (status === null) {
+      onAncestryLookupFailed?.()
       logger.warn(
         `⚠️ Could not verify ancestry of candidate previous deployment ${candidate.commitSha.substring(0, 7)} for ${owner}/${repo}, skipping`,
       )
@@ -296,18 +299,26 @@ export async function getPreviousDeployment(
   githubRepoId: string | null,
   auditStartYear: number | null,
   currentCommitSha: string,
+  onAncestryLookupFailed?: () => void,
 ): Promise<PreviousDeploymentResult | null | 'rate_limited'> {
   if (!githubRepoId) return null
 
   let offset = 0
-  for (let page = 0; page < MAX_CANDIDATE_PAGES; page++) {
+  for (let page = 0; page < PREVIOUS_DEPLOYMENT_MAX_PAGES; page++) {
     const candidates = await queryCandidates(currentDeploymentId, githubRepoId, offset)
     if (candidates.length === 0) {
       if (page === 0) await logZeroCandidateDiagnostics(currentDeploymentId, githubRepoId, auditStartYear)
       return null
     }
 
-    const found = await findAncestorCandidate(candidates, owner, repo, currentCommitSha, githubRepoId)
+    const found = await findAncestorCandidate(
+      candidates,
+      owner,
+      repo,
+      currentCommitSha,
+      githubRepoId,
+      onAncestryLookupFailed,
+    )
     if (found === 'rate_limited') {
       logger.warn('getPreviousDeployment: stopping ancestry search early due to GitHub rate limit', {
         log_type: 'previous_deployment_rate_limited',
@@ -321,8 +332,8 @@ export async function getPreviousDeployment(
     }
     if (found) return found
 
-    if (candidates.length < CANDIDATE_PAGE_SIZE) return null
-    offset += CANDIDATE_PAGE_SIZE
+    if (candidates.length < PREVIOUS_DEPLOYMENT_PAGE_SIZE) return null
+    offset += PREVIOUS_DEPLOYMENT_PAGE_SIZE
   }
 
   logger.warn('getPreviousDeployment: candidate pagination limit reached without finding an ancestor', {
@@ -331,7 +342,7 @@ export async function getPreviousDeployment(
     repo,
     githubRepoId,
     currentDeploymentId,
-    maxCandidatePages: MAX_CANDIDATE_PAGES,
+    maxCandidatePages: PREVIOUS_DEPLOYMENT_MAX_PAGES,
   })
   return null
 }

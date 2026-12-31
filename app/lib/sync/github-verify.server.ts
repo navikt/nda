@@ -1,4 +1,5 @@
 import { getPendingBaselineAutoVerifyEligibleAppIds } from '~/db/application-repositories.server'
+import { getDueAutomaticVerifications, recordAutomaticVerificationAttempt } from '~/db/automatic-verification.server'
 import { pool } from '~/db/connection.server'
 import {
   type DeploymentFilters,
@@ -24,6 +25,7 @@ import { getRepositoryIdentityById, parseWorkflowRunUrl, type WorkflowTriggerCon
 import { type DeploymentLogContext, getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 import { refreshCommitChecksOnly, runVerification } from '~/lib/verification'
 import { runSiblingVerification, siblingDeferUntil } from '~/lib/verification/sibling-retry.server'
+import type { VerificationInput, VerificationResult } from '~/lib/verification/types'
 import { syncDeploymentCoauthors } from './commit-coauthor-sync.server'
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from './goal-keyword-sync.server'
 
@@ -70,18 +72,9 @@ function deploymentLogContext(
   }
 }
 
-// Deployments whose four_eyes_status is already resolved (i.e. not in REVERIFIABLE_STATUSES) are never
-// picked up again by verifyDeploymentsFourEyes(), since their status won't change. Checks are independent
-// of four_eyes_status, though, so a deployment whose checks were still in-progress (isDefinitive: false)
-// at the moment its status resolved would otherwise never have its checks refreshed again. GitHub gives no
-// signal for "this check run will never complete" (a check run can in principle stay queued/in_progress
-// forever, e.g. an abandoned self-hosted runner or a third-party GitHub App integration that never posts a
-// final status) - there is no definitive way to detect that from the API. As a pragmatic bound, we stop
-// polling once the deployment is older than this window: GitHub Actions itself enforces a default 6-hour
-// per-job timeout (configurable up to 35 days), so any real, still-running CI should resolve well within a
-// day; anything older than this is treated as abandoned and is no longer retried automatically.
 export const CHECKS_REVERIFY_GIVE_UP_MS = 24 * 60 * 60 * 1000
 export const CHECKS_REVERIFY_LIMIT_PER_APP = 50
+const ORDINARY_VERIFICATION_STATUSES = [...REVERIFIABLE_STATUSES, 'error']
 
 interface PendingChecksRow {
   id: number
@@ -97,12 +90,6 @@ interface PendingChecksRow {
   workflow_trigger_config: WorkflowTriggerConfig | null
 }
 
-/**
- * Refreshes commit_checks_data for deployments whose four_eyes_status is already resolved (so they're no
- * longer visited by verifyDeploymentsFourEyes()) but whose checks are still not definitive
- * (commit_checks_checked_at IS NULL). Bounded by CHECKS_REVERIFY_GIVE_UP_MS so deployments with checks that
- * never converge don't get retried forever.
- */
 export async function reverifyPendingChecks(
   monitoredAppId: number,
   limit: number = CHECKS_REVERIFY_LIMIT_PER_APP,
@@ -129,7 +116,8 @@ export async function reverifyPendingChecks(
        AND d.detected_github_owner IS NOT NULL
        AND d.detected_github_repo_name IS NOT NULL
        AND ${VALID_COMMIT_SHA_SQL}
-       AND COALESCE(d.four_eyes_status, 'unknown') NOT IN (${REVERIFIABLE_STATUSES_SQL}, 'error')
+       AND (d.four_eyes_status = 'pending_baseline'
+            OR COALESCE(d.four_eyes_status, 'unknown') NOT IN (${REVERIFIABLE_STATUSES_SQL}))
        AND d.created_at > $2
      ORDER BY d.created_at ASC
      LIMIT $3`,
@@ -198,7 +186,7 @@ export async function reverifyPendingChecks(
 }
 
 export async function verifyDeploymentsFourEyes(
-  filters?: DeploymentFilters & { limit?: number },
+  { automatic = false, ...filters }: DeploymentFilters & { limit?: number; automatic?: boolean } = {},
   blockingCandidates: SiblingWork[] = [],
 ): Promise<{
   verified: number
@@ -214,24 +202,40 @@ export async function verifyDeploymentsFourEyes(
     per_page: 10000, // Get all deployments, not just first 20
   })
 
-  const statusesToVerify = [...REVERIFIABLE_STATUSES, 'error']
   const needsVerification = deploymentsToVerify.filter(
     (d) =>
       !isApprovedStatus(d.four_eyes_status ?? '') &&
       d.four_eyes_status !== 'pending_sibling_resolution' &&
       d.four_eyes_status !== 'legacy' &&
-      statusesToVerify.includes(d.four_eyes_status ?? ''),
+      ORDINARY_VERIFICATION_STATUSES.includes(d.four_eyes_status ?? ''),
   )
 
   let pendingBaselineEligibleAppIds: Set<number> | null = null
   const pendingBaselines = needsVerification.filter((d) => d.four_eyes_status === 'pending_baseline')
-  if (pendingBaselines.length > 0) {
+  if (!automatic && pendingBaselines.length > 0) {
     const appIds = [...new Set(pendingBaselines.map((d) => d.monitored_app_id))]
     pendingBaselineEligibleAppIds = await getPendingBaselineAutoVerifyEligibleAppIds(appIds)
   }
 
-  const filtered = needsVerification.filter(
-    (d) => d.four_eyes_status !== 'pending_baseline' || pendingBaselineEligibleAppIds?.has(d.monitored_app_id),
+  const due = automatic
+    ? await getDueAutomaticVerifications(
+        needsVerification
+          .filter(
+            (d) =>
+              d.commit_sha &&
+              (d.commit_sha.startsWith('refs/') ||
+                (d.default_branch &&
+                  d.detected_github_owner &&
+                  d.detected_github_repo_name &&
+                  (d.deployment_source !== 'nais_apply' || d.repository_id != null))),
+          )
+          .map(({ id }) => id),
+      )
+    : null
+  const filtered = needsVerification.filter((d) =>
+    due
+      ? due.has(d.id)
+      : d.four_eyes_status !== 'pending_baseline' || pendingBaselineEligibleAppIds?.has(d.monitored_app_id),
   )
 
   const prioritized = filtered.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
@@ -257,6 +261,7 @@ export async function verifyDeploymentsFourEyes(
     processedCount++
     const deploymentReference =
       deployment.deployment_source_id ?? deployment.nais_deployment_id ?? String(deployment.id)
+    const attempt = due?.get(deployment.id)
 
     try {
       logger.info(`🔍 Verifying deployment ${deploymentReference}...`)
@@ -300,7 +305,8 @@ export async function verifyDeploymentsFourEyes(
       }
 
       const { commit_sha: commitSha, default_branch: defaultBranch } = deployment
-      const success = await runWithDeploymentLogContext(deploymentLogContext(deployment, 'verify_deployment'), () =>
+      let input: VerificationInput | undefined
+      const result = await runWithDeploymentLogContext(deploymentLogContext(deployment, 'verify_deployment'), () =>
         verifySingleDeployment(
           deployment.id,
           commitSha,
@@ -310,10 +316,27 @@ export async function verifyDeploymentsFourEyes(
           defaultBranch,
           deployment.monitored_app_id,
           deployment.commit_coauthor_usernames != null,
+          attempt
+            ? (fetched) => {
+                input = fetched
+              }
+            : undefined,
         ),
       )
 
-      if (success) {
+      if (attempt) {
+        const status = result ?? deployment.four_eyes_status
+        if (status && status !== 'pending_sibling_resolution' && ORDINARY_VERIFICATION_STATUSES.includes(status)) {
+          await recordAutomaticVerificationAttempt(
+            deployment.id,
+            status,
+            attempt,
+            !result || !input || requiresAutomaticRetry(result, input),
+          )
+        }
+      }
+
+      if (result && result !== 'error') {
         verified++
 
         try {
@@ -356,6 +379,9 @@ export async function verifyDeploymentsFourEyes(
       failed++
 
       if (error instanceof Error && error.message.includes('rate limit')) {
+        if (attempt && deployment.four_eyes_status) {
+          await recordAutomaticVerificationAttempt(deployment.id, deployment.four_eyes_status, attempt, true)
+        }
         logger.warn('⚠️  GitHub rate limit reached, stopping verification run')
         rateLimitHit = true
         break
@@ -443,6 +469,17 @@ export async function verifyDeploymentsFourEyes(
   }
 }
 
+function requiresAutomaticRetry(status: VerificationResult['status'], input: VerificationInput): boolean {
+  if (status === 'error' && input.previousDeploymentLookupFailed && !input.previousDeploymentRateLimited) return false
+  return (
+    input.commitOnBaseBranch === null ||
+    input.previousDeploymentRateLimited === true ||
+    input.previousDeploymentAncestryLookupFailed === true ||
+    input.compareFailed === true ||
+    input.compareTreeLookupFailed === true
+  )
+}
+
 async function verifySingleDeployment(
   deploymentId: number,
   commitSha: string,
@@ -452,10 +489,11 @@ async function verifySingleDeployment(
   baseBranch: string = 'main',
   monitoredAppId?: number,
   trackCoauthors = false,
-): Promise<boolean> {
+  onInput?: (input: VerificationInput) => void,
+): Promise<VerificationResult['status'] | null> {
   if (!monitoredAppId) {
     logger.warn(`⚠️  verifySingleDeployment requires monitoredAppId`)
-    return false
+    return null
   }
 
   try {
@@ -467,9 +505,10 @@ async function verifySingleDeployment(
       monitoredAppId,
       triggerUrl,
       ...(trackCoauthors ? { trackCoauthors } : {}),
+      ...(onInput ? { onInput } : {}),
     })
 
-    return result.status !== 'error'
+    return result.status
   } catch (error) {
     const message = `❌ Error in verifySingleDeployment for deployment ${deploymentId}:`
     if (error instanceof PrRawSnapshotUnicodeError) {
@@ -488,7 +527,7 @@ async function verifySingleDeployment(
       throw error
     }
 
-    return false
+    return null
   }
 }
 

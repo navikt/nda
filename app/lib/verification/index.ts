@@ -87,6 +87,7 @@ interface RunVerificationOptions {
   retryUnavailableWorkflowRun?: boolean
   triggerUrl?: string | null
   trackCoauthors?: boolean
+  onInput?: (input: VerificationInput) => void
 }
 
 export async function runVerification(
@@ -106,6 +107,7 @@ export async function runVerification(
     { forceRefresh: options.forceRefresh, retryUnavailableWorkflowRun: options.retryUnavailableWorkflowRun },
     options.triggerUrl,
   )
+  options.onInput?.(input)
 
   logger.info(`   ✅ Data fetched:`)
   logger.info(`      - Deployed PR: ${input.deployedPr?.number || 'none'}`)

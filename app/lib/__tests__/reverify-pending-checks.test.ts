@@ -68,14 +68,15 @@ describe('reverifyPendingChecks', () => {
     expect(mockRefreshChecksOnly).not.toHaveBeenCalled()
   })
 
-  it('only queries deployments whose four_eyes_status is already resolved and checks not yet definitive', async () => {
+  it('includes proposed baselines and errors in checks-only polling without requiring full verification', async () => {
     mockPoolQuery.mockResolvedValue({ rows: [] })
 
     await reverifyPendingChecks(42, 25)
 
     const [sql, params] = mockPoolQuery.mock.calls[0]
     expect(sql).toContain('commit_checks_checked_at IS NULL')
-    expect(sql).toContain("NOT IN ('pending', 'pending_baseline', 'unknown', 'pending_sibling_resolution', 'error')")
+    expect(sql).toContain("d.four_eyes_status = 'pending_baseline'")
+    expect(sql).toContain("NOT IN ('pending', 'pending_baseline', 'unknown', 'pending_sibling_resolution')")
     expect(sql).toContain('d.created_at >')
     expect(params[0]).toBe(42)
     expect(params[2]).toBe(25)

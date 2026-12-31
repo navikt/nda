@@ -1,13 +1,12 @@
 import { findRepositoryForApp } from '~/db/application-repositories.server'
 import { pool } from '~/db/connection.server'
+import { nearbyApprovedDeploymentSql } from '~/db/previous-deployment-sql'
 import {
   getEffectiveSettingsForApp,
   getEffectiveSettingsForRepository,
   getRepositoryIdByGithubRepoId,
   isCurrentOrHistoricalNameForRepositoryId,
 } from '~/db/repositories.server'
-import { repositoryDeploymentSql } from '~/db/repository-deployment-sql'
-import { APPROVED_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { getBranchFromWorkflowRun, getSingleCommitMessage, isCommitOnBranch } from '~/lib/github'
 import {
   getRepositoryIdentityById,
@@ -109,9 +108,20 @@ export async function fetchVerificationData(
     deployment.deployment_source === 'nais_apply' && githubRepoId ? { ...options, githubRepoId } : options
   const commitOnBaseBranch = await isCommitOnBranch(owner, repo, commitSha, baseBranch)
 
+  let previousDeploymentAncestryLookupFailed = false
   const previousDeploymentResult =
     githubRepoId && canonicalRepositoryId
-      ? await getPreviousDeployment(deploymentId, owner, repo, githubRepoId, appSettings.auditStartYear, commitSha)
+      ? await getPreviousDeployment(
+          deploymentId,
+          owner,
+          repo,
+          githubRepoId,
+          appSettings.auditStartYear,
+          commitSha,
+          () => {
+            previousDeploymentAncestryLookupFailed = true
+          },
+        )
       : null
   const previousDeploymentRateLimited = previousDeploymentResult === 'rate_limited'
   const previousDeployment = previousDeploymentRateLimited
@@ -126,6 +136,7 @@ export async function fetchVerificationData(
   let commitsBetween: VerificationInput['commitsBetween'] = []
   let compareSummary: CompareSummary | null = null
   let compareFailed = false
+  let compareTreeLookupFailed = false
   let compareDerivedFromRaw = false
   if (previousDeployment) {
     const result = await fetchCommitsBetween(
@@ -143,9 +154,15 @@ export async function fetchVerificationData(
       commitsBetween = result.commitsBetween
       compareSummary = result.compareSummary
       compareDerivedFromRaw = result.derivedFromRaw
+      compareTreeLookupFailed = result.treeLookupFailed
     }
   }
   const noDiffAlreadyConfirmed = compareSummary?.noDiffDetected === true
+  const currentDeploymentSql = {
+    id: '$1',
+    appId: '(SELECT monitored_app_id FROM deployments WHERE id = $1)',
+    createdAt: '(SELECT created_at FROM deployments WHERE id = $1)',
+  }
 
   const branchMismatch = buildBranchMismatch(
     deployedPr,
@@ -167,16 +184,8 @@ export async function fetchVerificationData(
       `SELECT d.id, d.four_eyes_status
        FROM deployments d
        JOIN monitored_applications ma ON ma.id = d.monitored_app_id
-       WHERE d.monitored_app_id = (SELECT monitored_app_id FROM deployments WHERE id = $1)
-         AND ${repositoryDeploymentSql('(SELECT id FROM repositories WHERE github_repo_id = $3)')}
-         AND d.id != $1
+       WHERE ${nearbyApprovedDeploymentSql('(SELECT id FROM repositories WHERE github_repo_id = $3)', currentDeploymentSql)}
          AND d.commit_sha = $2
-         AND d.four_eyes_status IN (${APPROVED_STATUSES_SQL})
-         AND d.created_at BETWEEN (
-           (SELECT created_at FROM deployments WHERE id = $1) - interval '30 minutes'
-         ) AND (
-           (SELECT created_at FROM deployments WHERE id = $1) + interval '30 minutes'
-         )
        ORDER BY d.created_at DESC
        LIMIT 1`,
       [deploymentId, commitSha, githubRepoId],
@@ -202,15 +211,7 @@ export async function fetchVerificationData(
       `SELECT d.id, d.commit_sha, d.four_eyes_status
        FROM deployments d
        JOIN monitored_applications ma ON ma.id = d.monitored_app_id
-       WHERE d.monitored_app_id = (SELECT monitored_app_id FROM deployments WHERE id = $1)
-         AND ${repositoryDeploymentSql('(SELECT id FROM repositories WHERE github_repo_id = $2)')}
-         AND d.id != $1
-         AND d.four_eyes_status IN (${APPROVED_STATUSES_SQL})
-         AND d.created_at BETWEEN (
-           (SELECT created_at FROM deployments WHERE id = $1) - interval '30 minutes'
-         ) AND (
-           (SELECT created_at FROM deployments WHERE id = $1) + interval '30 minutes'
-         )
+       WHERE ${nearbyApprovedDeploymentSql('(SELECT id FROM repositories WHERE github_repo_id = $2)', currentDeploymentSql)}
        ORDER BY d.created_at DESC
        LIMIT 1`,
       [deploymentId, githubRepoId],
@@ -368,9 +369,11 @@ export async function fetchVerificationData(
     previousDeployment,
     previousDeploymentLookupFailed,
     previousDeploymentRateLimited,
+    previousDeploymentAncestryLookupFailed,
     deployedPr,
     commitsBetween,
     compareFailed,
+    compareTreeLookupFailed,
     compareSummary,
     nearbyApprovedDeployWithSameCommit,
     nearbyApprovedDeploy,
