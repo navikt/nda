@@ -1,5 +1,6 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { getDueAutomaticVerifications, recordAutomaticVerificationAttempt } from '~/db/automatic-verification.server'
 import { closePool, withTransaction } from '~/db/connection.server'
 import { propagateVerificationToSiblings } from '~/db/monorepo.server'
 import {
@@ -92,6 +93,91 @@ it('does no full work for unchanged future waiters and wakes them when the root 
   await pool.query("UPDATE deployments SET four_eyes_status = 'manually_approved' WHERE id = $1", [source])
   expect(await wakeChangedSiblingWaiters(waiterApp)).toBe(1)
   expect((await getDueSiblingWaiters(waiterApp)).map(({ id }) => id)).toEqual([waiter])
+})
+
+it('wakes a settled baseline only when its local verification basis changes', async () => {
+  const { repositoryId, sourceApp, source, waiter } = await seedPair()
+  await pool.query("UPDATE deployments SET four_eyes_status = 'pending_baseline' WHERE id = $1", [waiter])
+  const initial = (await getDueAutomaticVerifications([waiter])).get(waiter)
+  expect(initial).toBeDefined()
+  if (!initial) throw new Error('Expected initial verification attempt')
+  await recordAutomaticVerificationAttempt(waiter, 'pending_baseline', initial, false)
+  expect(await getDueAutomaticVerifications([waiter])).toEqual(new Map())
+
+  await pool.query("UPDATE deployments SET four_eyes_status = 'manually_approved' WHERE id = $1", [source])
+  const afterApproval = (await getDueAutomaticVerifications([waiter])).get(waiter)
+  expect(afterApproval?.basis).not.toBe(initial.basis)
+  if (!afterApproval) throw new Error('Expected a verification attempt after approval')
+  await recordAutomaticVerificationAttempt(waiter, 'pending_baseline', afterApproval, false)
+  expect(await getDueAutomaticVerifications([waiter])).toEqual(new Map())
+
+  const importDeployment = (createdAt: string) =>
+    seedDeployment(pool, {
+      monitoredAppId: sourceApp,
+      teamSlug: 'team',
+      environment: 'prod-fss',
+      commitSha: 'a'.repeat(40),
+      fourEyesStatus: 'unknown',
+      githubOwner: 'navikt',
+      githubRepo: 'example',
+      createdAt: new Date(createdAt),
+    })
+  await importDeployment('2026-01-03T00:00:00Z')
+  expect(await getDueAutomaticVerifications([waiter])).toEqual(new Map())
+  await importDeployment('2025-12-31T00:00:00Z')
+  const afterImport = (await getDueAutomaticVerifications([waiter])).get(waiter)
+  expect(afterImport?.basis).not.toBe(afterApproval.basis)
+  if (!afterImport) throw new Error('Expected a verification attempt after historical import')
+  await recordAutomaticVerificationAttempt(waiter, 'pending_baseline', afterImport, false)
+
+  await pool.query("UPDATE repositories SET default_branch = 'release' WHERE id = $1", [repositoryId])
+  expect((await getDueAutomaticVerifications([waiter])).get(waiter)?.retryCount).toBe(0)
+})
+
+it('wakes a settled comparison error when a newer deployment becomes an eligible nearby approval', async () => {
+  const { sourceApp, waiterApp, waiter } = await seedPair()
+  await pool.query("UPDATE deployments SET four_eyes_status = 'error' WHERE id = $1", [waiter])
+  const initial = (await getDueAutomaticVerifications([waiter])).get(waiter)
+  if (!initial) throw new Error('Expected initial verification attempt')
+  await recordAutomaticVerificationAttempt(waiter, 'error', initial, false)
+
+  const seedNearby = (appId: number, createdAt: string, fourEyesStatus: string) =>
+    seedDeployment(pool, {
+      monitoredAppId: appId,
+      teamSlug: 'team',
+      environment: appId === waiterApp ? 'prod-gcp' : 'prod-fss',
+      commitSha: 'c'.repeat(40),
+      fourEyesStatus,
+      githubOwner: 'navikt',
+      githubRepo: 'example',
+      createdAt: new Date(createdAt),
+    })
+  await seedNearby(sourceApp, '2026-01-02T00:10:00Z', 'manually_approved')
+  await seedNearby(waiterApp, '2026-01-02T00:30:01Z', 'manually_approved')
+  const eligible = await seedNearby(waiterApp, '2026-01-02T00:30:00Z', 'unverified_commits')
+  expect(await getDueAutomaticVerifications([waiter])).toEqual(new Map())
+
+  await pool.query("UPDATE deployments SET four_eyes_status = 'manually_approved' WHERE id = $1", [eligible])
+  expect((await getDueAutomaticVerifications([waiter])).get(waiter)).toMatchObject({ retryCount: 0 })
+})
+
+it('backs off technical failures on an unchanged basis and ignores attempts for a changed status', async () => {
+  const { waiter } = await seedPair()
+  await pool.query("UPDATE deployments SET four_eyes_status = 'error' WHERE id = $1", [waiter])
+  const initial = (await getDueAutomaticVerifications([waiter])).get(waiter)
+  if (!initial) throw new Error('Expected initial verification attempt')
+  await recordAutomaticVerificationAttempt(waiter, 'error', initial, true)
+  expect(await getDueAutomaticVerifications([waiter])).toEqual(new Map())
+
+  await pool.query(
+    "UPDATE deployments SET automatic_verification_next_attempt_at = now() - interval '1 second' WHERE id = $1",
+    [waiter],
+  )
+  expect((await getDueAutomaticVerifications([waiter])).get(waiter)).toEqual({ basis: initial.basis, retryCount: 1 })
+
+  await pool.query("UPDATE deployments SET four_eyes_status = 'unknown' WHERE id = $1", [waiter])
+  await recordAutomaticVerificationAttempt(waiter, 'error', { ...initial, retryCount: 1 }, true)
+  expect((await getDueAutomaticVerifications([waiter])).get(waiter)).toEqual(initial)
 })
 
 it('delays the first automatic sibling retry after an ordinary verification', async () => {

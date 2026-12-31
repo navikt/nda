@@ -41,6 +41,7 @@ export async function fetchCommitsBetween(
   commitsBetween: VerificationInput['commitsBetween']
   compareSummary: CompareSummary
   derivedFromRaw: boolean
+  treeLookupFailed: boolean
 } | null> {
   if (!options?.forceRefresh) {
     const cachedCompare = await getLatestCompareSnapshot(owner, repo, fromSha, toSha)
@@ -52,6 +53,7 @@ export async function fetchCommitsBetween(
         commitsBetween: await buildCommitsBetweenFromCache(owner, repo, baseBranch, cachedCompare.data, options),
         compareSummary: cachedCompare.data.compare,
         derivedFromRaw: false,
+        treeLookupFailed: false,
       }
     }
 
@@ -91,6 +93,7 @@ export async function fetchCommitsBetween(
         commitsBetween: await buildCommitsBetweenFromCache(owner, repo, baseBranch, storedDerivedCompareData, options),
         compareSummary: storedDerivedCompareData.compare,
         derivedFromRaw: true,
+        treeLookupFailed: !shouldPersistCompare,
       }
     }
   }
@@ -140,6 +143,7 @@ export async function fetchCommitsBetween(
     commitsBetween: await buildCommitsBetweenFromCache(owner, repo, baseBranch, storedCompareData, options),
     compareSummary: storedCompareData.compare,
     derivedFromRaw: false,
+    treeLookupFailed: !shouldPersistCompare,
   }
 }
 

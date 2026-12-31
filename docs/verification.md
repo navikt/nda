@@ -678,15 +678,11 @@ Syklusloggen viser køstørrelse, antall ubehandlelige ventere, forfalt arbeid, 
 
 > Se [`sibling-verification.server.ts`](../app/db/sibling-verification.server.ts) og [`sibling-retry.server.ts`](../app/lib/verification/sibling-retry.server.ts).
 
-### Auto-verify-gate for `pending_baseline`
+### Endringsstyrt automatisk reverifisering
 
-Den periodiske bakgrunnsjobben (`verifyDeploymentsFourEyes`) re-verifiserer normalt deployments med status `pending`, `error`, `unknown` osv. `pending_sibling_resolution` har det separate løpet beskrevet over. For `pending_baseline` er automatisk reverifisering bare meningsfull hvis den faktisk *kan* endre noe — enten ved å finne en søskenapplikasjon å sammenligne mot, eller ved å avdekke en feiltilstand som bør synliggjøres. Uten denne gaten ville jobben forsøke å re-verifisere deployments som aldri kan løses på hver cron-kjøring, i evighet.
+Den periodiske jobben sjekker beslutningsgrunnlaget i databasen før ordinær verifisering av `unknown`, `pending`, `pending_baseline` og `error`. Første forsøk kjøres som før; deretter sammenlignes gjeldende repositorykobling, innstillinger og tidligere leveranser som kan brukes i sammenligningen, med grunnlaget ved forrige automatiske forsøk. Det fanger blant annet opp eldre leveranser som importeres senere, og manuelle godkjenninger av mulige sammenligningskandidater. En uendret foreslått baseline utløser ikke nye GitHub-kall bare fordi synkjobben kjører.
 
-En app regnes som eligible hvis **minst én** av følgende er sann:
-1. Appen har en aktiv `application_repositories`-rad der `github_repo_id` ennå ikke er satt (backfill pågår) — re-verifisering lar da `previousDeploymentLookupFailed`-logikken i `verify.ts` sette riktig `error`-status i stedet for at deploymentet blir hengende for alltid
-2. Appen deler et aktivt `github_repo_id` med minst én annen app som selv er `is_active = true` (et ekte monorepo-søsken)
-
-Gaten avgjøres av den delte helperen `pendingBaselineAutoVerifyEligibleSql`/`getPendingBaselineAutoVerifyEligibleAppIds` i [`application-repositories.server.ts`](../app/db/application-repositories.server.ts). Samme sjekk brukes av `getPendingVerificationCount` (admin-side-statistikk) i [`stats.server.ts`](../app/db/deployments/stats.server.ts), slik at en ikke-eligible `pending_baseline` heller ikke telles som «venter på handling» i UI.
+Midlertidige feil i GitHub-oppslagene prøves igjen etter 15, 30 og deretter 60 minutter. Feil som skyldes uavklart repositoryidentitet, venter på en endring i databasen. Manuelt startet verifisering omgår den automatiske ventetiden. `pending_sibling_resolution` har fortsatt det separate løpet beskrevet over, og uferdige GitHub-sjekker kan oppdateres uten full verifisering.
 
 ---
 

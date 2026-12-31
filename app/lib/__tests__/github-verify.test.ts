@@ -16,6 +16,10 @@ vi.mock('~/db/deployments.server', () => ({
   getDeploymentById: vi.fn(),
   updateDeploymentFourEyes: vi.fn(),
 }))
+vi.mock('~/db/automatic-verification.server', () => ({
+  getDueAutomaticVerifications: vi.fn(),
+  recordAutomaticVerificationAttempt: vi.fn(),
+}))
 
 const { mockPoolQuery, mockRefreshCommitChecksOnly, mockGetRepositoryIdentityById, mockParseWorkflowRunUrl } =
   vi.hoisted(() => ({
@@ -59,6 +63,7 @@ vi.mock('~/lib/github', () => ({
 }))
 vi.mock('~/lib/sync/commit-coauthor-sync.server', () => ({ syncDeploymentCoauthors: vi.fn() }))
 
+import { getDueAutomaticVerifications, recordAutomaticVerificationAttempt } from '~/db/automatic-verification.server'
 import { getAllDeployments, getDeploymentById, updateDeploymentFourEyes } from '~/db/deployments.server'
 import { getAllLatestPrRawSnapshots, savePrRawSnapshotsBatch } from '~/db/github-data.server'
 import {
@@ -266,6 +271,47 @@ describe('verifyDeploymentsFourEyes', () => {
 
     expect(mockRunVerification).toHaveBeenCalledTimes(2)
     expect(result.verified).toBe(2)
+  })
+
+  it('does not run full verification for unchanged deployments that are not due', async () => {
+    mockGetAll.mockResolvedValue([
+      makeDeployment({ id: 1, four_eyes_status: 'pending_baseline' }),
+      makeDeployment({ id: 2, four_eyes_status: 'error' }),
+      makeDeployment({ id: 3, four_eyes_status: 'unknown' }),
+      makeDeployment({ id: 4, four_eyes_status: 'unknown', detected_github_owner: null }),
+      makeDeployment({ id: 5, four_eyes_status: 'error', deployment_source: 'nais_apply', repository_id: null }),
+    ])
+    mockRunVerification.mockResolvedValue({ status: 'approved' })
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[3, { basis: 'new', retryCount: 0 }]]))
+    const run = verifyDeploymentsFourEyes({ monitored_app_id: 10, automatic: true, limit: 1 })
+    await vi.runAllTimersAsync()
+
+    expect(await run).toMatchObject({ verified: 1, remaining: 0 })
+    expect(getDueAutomaticVerifications).toHaveBeenCalledWith([1, 2, 3])
+    expect(mockRunVerification).toHaveBeenCalledExactlyOnceWith(3, expect.any(Object))
+  })
+
+  it.each([
+    { status: 'pending_baseline', input: { commitOnBaseBranch: true }, retry: false },
+    { status: 'pending_baseline', input: { commitOnBaseBranch: null }, retry: true },
+    { status: 'pending_baseline', input: { previousDeploymentAncestryLookupFailed: true }, retry: true },
+    { status: 'error', input: { previousDeploymentLookupFailed: true, commitOnBaseBranch: null }, retry: false },
+    { status: 'error', input: { previousDeploymentRateLimited: true }, retry: true },
+    { status: 'error', input: { compareFailed: true }, retry: true },
+    { status: 'error', input: { commitOnBaseBranch: true, compareTreeLookupFailed: true }, retry: true },
+  ])('only schedules a timed retry when the attempt depends on GitHub ($input)', async ({ status, input, retry }) => {
+    const attempt = { basis: 'changed', retryCount: 0 }
+    mockGetAll.mockResolvedValue([makeDeployment({ four_eyes_status: status })])
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[1, attempt]]))
+    mockRunVerification.mockImplementationOnce(async (_id, { onInput }) => {
+      onInput(input)
+      return { status }
+    })
+    const run = verifyDeploymentsFourEyes({ automatic: true })
+    await vi.runAllTimersAsync()
+    await run
+
+    expect(recordAutomaticVerificationAttempt).toHaveBeenCalledExactlyOnceWith(1, status, attempt, retry)
   })
 
   it('scopes verification logs to each deployment and its own code delivery', async () => {

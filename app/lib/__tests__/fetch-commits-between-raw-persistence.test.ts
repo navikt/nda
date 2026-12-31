@@ -99,8 +99,9 @@ describe('fetchCommitsBetween raw persistence', () => {
     })
     mockHaveSameCommitTree.mockResolvedValue(null)
 
-    await fetchCommitsBetween('navikt', 'nda', 'base-sha', 'head-sha', 'main', '2026-01-01')
+    const result = await fetchCommitsBetween('navikt', 'nda', 'base-sha', 'head-sha', 'main', '2026-01-01')
 
+    expect(result?.treeLookupFailed).toBe(true)
     expect(mockSaveCompareSnapshot).not.toHaveBeenCalled()
     expect(mockSaveCompareRawSnapshot).toHaveBeenCalledWith(
       'navikt',

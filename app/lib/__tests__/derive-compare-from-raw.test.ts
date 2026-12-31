@@ -130,6 +130,32 @@ describe('fetchCommitsBetween deriving compare data from raw snapshot', () => {
     expect(result?.derivedFromRaw).toBe(false)
   })
 
+  it.each([
+    { hasSameTree: null, failed: true },
+    { hasSameTree: false, failed: false },
+  ])(
+    'distinguishes tree lookup failure from unequal trees for a raw snapshot ($hasSameTree)',
+    async ({ hasSameTree, failed }) => {
+      mockGetLatestCompareSnapshot.mockResolvedValue(null)
+      mockGetDerivedCompareDataFromRawSnapshot.mockResolvedValue({
+        compare: {
+          status: 'diverged',
+          aheadBy: 0,
+          behindBy: 0,
+          totalCommits: 0,
+          changedFiles: 0,
+          noDiffDetected: false,
+        },
+        commits: [],
+      })
+      mockHaveSameCommitTree.mockResolvedValue(hasSameTree)
+
+      const result = await fetchCommitsBetween('navikt', 'nda', 'base-sha', 'head-sha', 'main', '2026-01-01')
+
+      expect(result?.treeLookupFailed).toBe(failed)
+    },
+  )
+
   it('does not derive from raw when forceRefresh is set', async () => {
     mockGetCommitsBetween.mockResolvedValue({
       compareData: {

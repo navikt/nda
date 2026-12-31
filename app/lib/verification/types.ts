@@ -438,6 +438,7 @@ export interface VerificationInput {
 
   previousDeploymentLookupFailed?: boolean
   previousDeploymentRateLimited?: boolean
+  previousDeploymentAncestryLookupFailed?: boolean
 
   deployedPr: {
     number: number
@@ -481,6 +482,7 @@ export interface VerificationInput {
   }
 
   compareFailed?: boolean
+  compareTreeLookupFailed?: boolean
 
   nearbyApprovedDeployWithSameCommit?: {
     deploymentId: number

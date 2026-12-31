@@ -153,7 +153,7 @@ describe('syncNewDeploymentsWithLock', () => {
     await run
 
     expect(syncNaisApplyActivityFromNais).toHaveBeenCalledOnce()
-    expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 7, limit: 50 })
+    expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 7, limit: 50, automatic: true })
     expect(reverifyPendingChecks).toHaveBeenCalledWith(7, 10)
     expect(cacheCheckLogsWithLock).toHaveBeenCalledWith(7)
     expect(archiveChecksForNewDeployments).toHaveBeenCalledAfter(cacheCheckLogsWithLock)
@@ -219,8 +219,10 @@ describe('syncNewDeploymentsWithLock', () => {
     await vi.runAllTimersAsync()
     await run
     expect(getBlockingSiblingCandidates).toHaveBeenCalledOnce()
-    expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 7, limit: 50 }, [candidate])
-    expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 8, limit: 50 })
+    expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 7, limit: 50, automatic: true }, [
+      candidate,
+    ])
+    expect(verifyDeploymentsFourEyes).toHaveBeenCalledWith({ monitored_app_id: 8, limit: 50, automatic: true })
   })
 
   it('defers selected candidates when their app verification lease is unavailable', async () => {
