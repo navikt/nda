@@ -78,15 +78,26 @@ export async function getDueAutomaticVerifications(
            })}
        ) nearby ON true
        WHERE target.id = ANY($1::int[])
+     ), seeded_baselines AS (
+       UPDATE deployments d
+       SET automatic_verification_basis = c.basis,
+           automatic_verification_status = c.four_eyes_status
+       FROM current_basis c
+       WHERE d.id = c.id
+         AND c.four_eyes_status = 'pending_baseline'
+         AND d.four_eyes_status = c.four_eyes_status
+         AND d.automatic_verification_basis IS NULL
+       RETURNING d.id
      )
      SELECT id, basis,
             CASE WHEN basis = automatic_verification_basis
                       AND four_eyes_status IS NOT DISTINCT FROM automatic_verification_status
                  THEN automatic_verification_retry_count ELSE 0 END AS retry_count
      FROM current_basis
-     WHERE basis IS DISTINCT FROM automatic_verification_basis
-        OR four_eyes_status IS DISTINCT FROM automatic_verification_status
-        OR automatic_verification_next_attempt_at <= now()`,
+     WHERE id NOT IN (SELECT id FROM seeded_baselines)
+       AND (basis IS DISTINCT FROM automatic_verification_basis
+            OR four_eyes_status IS DISTINCT FROM automatic_verification_status
+            OR automatic_verification_next_attempt_at <= now())`,
     [deploymentIds],
   )
   return new Map(rows.map(({ id, basis, retry_count }) => [id, { basis, retryCount: retry_count }]))
@@ -98,7 +109,7 @@ export async function recordAutomaticVerificationAttempt(
   { basis, retryCount }: AutomaticVerificationAttempt,
   retry: boolean,
 ): Promise<void> {
-  const delayMinutes = retry ? Math.min(15 * 2 ** Math.min(retryCount, 2), 60) : null
+  const delayMinutes = retry && retryCount < 3 ? 15 * 2 ** retryCount : null
   await pool.query(
     `UPDATE deployments
      SET automatic_verification_basis = $2, automatic_verification_status = $3,

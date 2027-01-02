@@ -682,7 +682,9 @@ Syklusloggen viser køstørrelse, antall ubehandlelige ventere, forfalt arbeid, 
 
 Den periodiske jobben sjekker beslutningsgrunnlaget i databasen før ordinær verifisering av `unknown`, `pending`, `pending_baseline` og `error`. Første forsøk kjøres som før; deretter sammenlignes gjeldende repositorykobling, innstillinger og tidligere leveranser som kan brukes i sammenligningen, med grunnlaget ved forrige automatiske forsøk. Det fanger blant annet opp eldre leveranser som importeres senere, og manuelle godkjenninger av mulige sammenligningskandidater. En uendret foreslått baseline utløser ikke nye GitHub-kall bare fordi synkjobben kjører.
 
-Midlertidige feil i GitHub-oppslagene prøves igjen etter 15, 30 og deretter 60 minutter. Hvis et uavklart branch-oppslag følges av et direkte commit-oppslag der GitHub bekrefter at leveransens commit mangler, stopper den automatiske verifiseringen før søket etter tidligere leveranser. Godkjenningsstatusen beholdes, og jobben venter på endret beslutningsgrunnlag. Feil som skyldes uavklart repositoryidentitet, venter også på en endring i databasen. Manuelt startet verifisering omgår den automatiske ventetiden. `pending_sibling_resolution` har fortsatt det separate løpet beskrevet over, og uferdige GitHub-sjekker kan oppdateres uten full verifisering.
+Foreslåtte baselines uten lagret beslutningsgrunnlag får grunnlaget registrert uten et nytt GitHub-oppslag.
+
+Midlertidige feil i GitHub-oppslagene får høyst tre nye forsøk, etter 15, 30 og deretter 60 minutter. Hvis et uavklart branch-oppslag følges av et direkte commit-oppslag der GitHub bekrefter at leveransens commit mangler, stopper den automatiske verifiseringen før søket etter tidligere leveranser. Godkjenningsstatusen beholdes, og jobben venter på endret beslutningsgrunnlag. Feil som skyldes uavklart repositoryidentitet, venter også på en endring i databasen. Manuelt startet verifisering omgår den automatiske ventetiden. `pending_sibling_resolution` har fortsatt det separate løpet beskrevet over, og uferdige GitHub-sjekker kan oppdateres uten full verifisering.
 
 ---
 
