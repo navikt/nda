@@ -3,6 +3,8 @@ import type { WorkflowTriggerConfig } from '~/lib/github/git.server'
 
 export const CURRENT_SCHEMA_VERSION = 5
 
+export class DeploymentCommitNotFoundError extends Error {}
+
 export function assertNever(value: never, message?: string): never {
   throw new Error(message ?? `Unhandled value: ${JSON.stringify(value)}`)
 }

@@ -11,6 +11,7 @@ import { getBranchFromWorkflowRun, getSingleCommitMessage, isCommitOnBranch } fr
 import {
   getRepositoryIdentityById,
   getWorkflowRunLookup,
+  isCommitMissingOnGitHub,
   parseWorkflowRunUrl,
   type WorkflowRunResolution,
 } from '~/lib/github/git.server'
@@ -25,6 +26,7 @@ import type { RepositoryStatus } from './types'
 import {
   type CompareSummary,
   CURRENT_SCHEMA_VERSION,
+  DeploymentCommitNotFoundError,
   type ImplicitApprovalSettings,
   type VerificationInput,
 } from './types'
@@ -36,7 +38,7 @@ export async function fetchVerificationData(
   environmentName: string,
   baseBranchInput: string,
   monitoredAppId: number,
-  options?: FetchOptions,
+  options?: FetchOptions & { skipMissingCommit?: boolean },
   triggerUrl?: string | null,
   repositoryId?: number,
   resolvedWorkflowRun?: WorkflowRunResolution,
@@ -107,6 +109,13 @@ export async function fetchVerificationData(
   const verificationOptions =
     deployment.deployment_source === 'nais_apply' && githubRepoId ? { ...options, githubRepoId } : options
   const commitOnBaseBranch = await isCommitOnBranch(owner, repo, commitSha, baseBranch)
+  if (
+    options?.skipMissingCommit &&
+    commitOnBaseBranch === null &&
+    (await isCommitMissingOnGitHub(owner, repo, commitSha))
+  ) {
+    throw new DeploymentCommitNotFoundError(`GitHub could not find deployment commit ${commitSha} in ${owner}/${repo}`)
+  }
 
   let previousDeploymentAncestryLookupFailed = false
   const previousDeploymentResult =

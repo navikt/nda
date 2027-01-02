@@ -80,6 +80,7 @@ import { reverifyPendingChecks, verifyDeploymentsFourEyes } from '~/lib/sync/git
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from '~/lib/sync/goal-keyword-sync.server'
 import { runVerification } from '~/lib/verification'
 import { runSiblingVerification } from '~/lib/verification/sibling-retry.server'
+import { DeploymentCommitNotFoundError } from '~/lib/verification/types'
 
 const mockGetAll = getAllDeployments as Mock
 const mockGetById = getDeploymentById as Mock
@@ -289,6 +290,22 @@ describe('verifyDeploymentsFourEyes', () => {
     expect(await run).toMatchObject({ verified: 1, remaining: 0 })
     expect(getDueAutomaticVerifications).toHaveBeenCalledWith([1, 2, 3])
     expect(mockRunVerification).toHaveBeenCalledExactlyOnceWith(3, expect.any(Object))
+  })
+
+  it('records a missing deployment commit without changing its status or scheduling a timed retry', async () => {
+    const status = 'pending_baseline'
+    const attempt = { basis: 'unchanged', retryCount: 2 }
+    mockGetAll.mockResolvedValue([makeDeployment({ four_eyes_status: status, commit_sha: 'a'.repeat(40) })])
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[1, attempt]]))
+    mockRunVerification.mockRejectedValueOnce(new DeploymentCommitNotFoundError('Missing commit'))
+
+    const run = verifyDeploymentsFourEyes({ automatic: true })
+    await vi.runAllTimersAsync()
+
+    expect(await run).toMatchObject({ verified: 0, failed: 0, skipped: 1 })
+    expect(mockRunVerification).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ skipMissingCommit: true }))
+    expect(recordAutomaticVerificationAttempt).toHaveBeenCalledExactlyOnceWith(1, status, attempt, false)
+    expect(mockUpdateFourEyes).not.toHaveBeenCalled()
   })
 
   it.each([
