@@ -441,6 +441,7 @@ export interface VerificationInput {
   previousDeploymentLookupFailed?: boolean
   previousDeploymentRateLimited?: boolean
   previousDeploymentAncestryLookupFailed?: boolean
+  automaticPreviousDeploymentId?: number | null
 
   deployedPr: {
     number: number

@@ -41,6 +41,10 @@ vi.mock('~/db/connection.server', () => ({
   REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY: repositoryAssessmentLockKey,
   REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY: repositoryRegistrationLockKey,
 }))
+vi.mock('~/db/automatic-verification.server', () => ({
+  getDueAutomaticVerifications: vi.fn().mockResolvedValue(new Map()),
+  recordAutomaticVerificationAttempt: vi.fn().mockResolvedValue(undefined),
+}))
 vi.mock('~/db/sibling-verification.server', () => ({
   getBlockingSiblingCandidates: vi.fn().mockResolvedValue([]),
   deferSiblingWork: vi.fn().mockResolvedValue(true),
@@ -69,6 +73,7 @@ vi.mock('../nais-sync.server', () => ({ syncNaisApplyActivityFromNais, syncNewDe
 vi.mock('../with-sync-lock.server', () => ({ withSyncLock }))
 vi.mock('~/lib/slack/client.server', () => ({ sendPendingDeployNotifications: vi.fn().mockResolvedValue(0) }))
 
+import { getDueAutomaticVerifications, recordAutomaticVerificationAttempt } from '~/db/automatic-verification.server'
 import { deferSiblingWork, getBlockingSiblingCandidates } from '~/db/sibling-verification.server'
 import { runPeriodicSync, startPeriodicSync, syncNewDeploymentsWithLock } from '../scheduler.server'
 
@@ -229,16 +234,28 @@ describe('syncNewDeploymentsWithLock', () => {
     vi.mocked(getAllMonitoredApplications).mockResolvedValue([
       { id: 7, team_slug: 'team', environment_name: 'prod', app_name: 'app' } as never,
     ])
-    const candidate = { id: 70, monitored_app_id: 7 } as Awaited<
+    const candidate = { id: 70, monitored_app_id: 7, four_eyes_status: 'pending_baseline' } as Awaited<
       ReturnType<typeof getBlockingSiblingCandidates>
     >[number]
     vi.mocked(getBlockingSiblingCandidates).mockResolvedValue([candidate])
+    const attempt = { basis: '2:current', retryCount: 1 }
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[candidate.id, attempt]]))
     vi.mocked(withSyncLock).mockResolvedValue({ locked: true, success: false })
     vi.useFakeTimers()
     const run = runPeriodicSync()
     await vi.runAllTimersAsync()
     await run
-    expect(deferSiblingWork).toHaveBeenCalledWith(candidate, true, expect.any(Date))
+    expect(getDueAutomaticVerifications).toHaveBeenCalledWith([candidate.id])
+    expect(recordAutomaticVerificationAttempt).toHaveBeenCalledWith(
+      candidate.id,
+      candidate.four_eyes_status,
+      attempt,
+      false,
+      expect.any(Date),
+      undefined,
+      true,
+    )
+    expect(deferSiblingWork).not.toHaveBeenCalled()
     expect(verifyDeploymentsFourEyes).not.toHaveBeenCalled()
   })
 })

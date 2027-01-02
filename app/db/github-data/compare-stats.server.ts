@@ -114,21 +114,23 @@ export async function getLatestCompareRawSnapshot(
   repo: string,
   baseSha: string,
   headSha: string,
+  githubRepoId?: number | string,
 ): Promise<CompareRawSnapshot | null> {
   const result = await pool.query(
     `SELECT id, owner, repo, github_repo_id, base_sha, head_sha, api_version, api_deprecated_at, api_sunset_at, fetched_at, data
      FROM github_compare_raw_snapshots
-     WHERE owner = $1 AND repo = $2 AND base_sha = $3 AND head_sha = $4
-       AND github_repo_id = (
+     WHERE base_sha = $3 AND head_sha = $4
+       AND (($5::bigint IS NOT NULL AND github_repo_id = $5)
+            OR ($5 IS NULL AND owner = $1 AND repo = $2 AND github_repo_id = (
          SELECT github_repo_id
          FROM github_compare_raw_snapshots
          WHERE owner = $1 AND repo = $2 AND base_sha = $3 AND head_sha = $4
          ORDER BY fetched_at DESC
          LIMIT 1
-       )
+       )))
      ORDER BY fetched_at DESC
      LIMIT 1`,
-    [owner, repo, baseSha, headSha],
+    [owner, repo, baseSha, headSha, githubRepoId ?? null],
   )
 
   if (result.rows.length === 0) {
@@ -156,8 +158,9 @@ export async function getDerivedCompareDataFromRawSnapshot(
   repo: string,
   baseSha: string,
   headSha: string,
+  githubRepoId?: number | string,
 ): Promise<CompareData | null> {
-  const rawSnapshot = await getLatestCompareRawSnapshot(owner, repo, baseSha, headSha)
+  const rawSnapshot = await getLatestCompareRawSnapshot(owner, repo, baseSha, headSha, githubRepoId)
   if (!rawSnapshot) return null
   try {
     return mapCompareResponse(rawSnapshot.data as RawCompareResponse)

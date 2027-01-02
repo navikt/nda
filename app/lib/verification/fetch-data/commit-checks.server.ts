@@ -7,8 +7,9 @@ import {
   WORKFLOW_TRIGGER_CONFIG_SCHEMA_VERSION,
   type WorkflowTriggerConfig,
 } from '~/lib/github'
-import type { WorkflowRunResolution } from '~/lib/github/git.server'
+import { isMissingCommitResponse, type WorkflowRunResolution } from '~/lib/github/git.server'
 import { logger } from '~/lib/logger.server'
+import type { CommitChecksOutcome } from '../retry-policy'
 import { updateDeploymentCommitChecks } from '../store-data.server'
 import type { VerificationInput } from '../types'
 import { getCachedPrData } from './pr-data.server'
@@ -27,6 +28,7 @@ async function resolvePrHeadShaFallback(
 export type CommitChecksFetchResult = {
   commitChecks: VerificationInput['commitChecks']
   attempted: boolean
+  outcome: CommitChecksOutcome
 }
 
 export async function fetchCommitChecks(
@@ -43,7 +45,7 @@ export async function fetchCommitChecks(
     const githubRepoId = await getRepositoryId(owner, repo)
     if (githubRepoId === null) {
       logger.warn(`Could not resolve github_repo_id for ${owner}/${repo}, skipping raw checks archive`)
-      return { commitChecks: undefined, attempted: false }
+      return { commitChecks: undefined, attempted: false, outcome: 'technical_error' }
     }
 
     const observedAt = new Date()
@@ -62,7 +64,11 @@ export async function fetchCommitChecks(
     )
 
     if (result.checks.length === 0) {
-      return { commitChecks: undefined, attempted: result.isDefinitive }
+      return {
+        commitChecks: undefined,
+        attempted: result.isDefinitive,
+        outcome: result.isDefinitive ? 'definitive' : 'technical_error',
+      }
     }
 
     await saveCommitSnapshot(owner, repo, result.matchedSha, 'checks', result.rawSnapshot)
@@ -73,10 +79,15 @@ export async function fetchCommitChecks(
       // otherwise the bulk backfill job would treat an in-progress check run as permanently resolved and
       // never re-fetch it once the commit's checks actually finish.
       attempted: result.isDefinitive,
+      outcome: result.isDefinitive ? 'definitive' : 'unfinished',
     }
   } catch (error) {
     logger.warn(`Could not fetch commit checks for ${owner}/${repo}@${commitSha}: ${error}`)
-    return { commitChecks: undefined, attempted: false }
+    return {
+      commitChecks: undefined,
+      attempted: false,
+      outcome: isMissingCommitResponse(error, commitSha) ? 'missing' : 'technical_error',
+    }
   }
 }
 
@@ -97,11 +108,12 @@ export async function refreshCommitChecksOnly(
   cachedWorkflowTrigger?: WorkflowTriggerConfig | null,
   resolvedWorkflowRun?: WorkflowRunResolution,
   githubRepoId?: number | string,
+  automatic?: boolean,
 ): Promise<CommitChecksFetchResult> {
   const fallbackSha = await resolvePrHeadShaFallback(owner, repo, githubPrNumber, githubRepoId)
   const checkSuiteId = await resolveCheckSuiteId(owner, repo, triggerUrl, cachedWorkflowTrigger, resolvedWorkflowRun)
   const result = await fetchCommitChecks(owner, repo, commitSha, fallbackSha, checkSuiteId)
-  await updateDeploymentCommitChecks(deploymentId, result.commitChecks, result.attempted)
+  if (!automatic) await updateDeploymentCommitChecks(deploymentId, result.commitChecks, result.attempted)
   return result
 }
 

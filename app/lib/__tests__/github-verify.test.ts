@@ -283,12 +283,13 @@ describe('verifyDeploymentsFourEyes', () => {
       makeDeployment({ id: 5, four_eyes_status: 'error', deployment_source: 'nais_apply', repository_id: null }),
     ])
     mockRunVerification.mockResolvedValue({ status: 'approved' })
-    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[3, { basis: 'new', retryCount: 0 }]]))
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValue(new Map([[3, { basis: 'new', retryCount: 0 }]]))
     const run = verifyDeploymentsFourEyes({ monitored_app_id: 10, automatic: true, limit: 1 })
     await vi.runAllTimersAsync()
 
     expect(await run).toMatchObject({ verified: 1, remaining: 0 })
     expect(getDueAutomaticVerifications).toHaveBeenCalledWith([1, 2, 3])
+    expect(getDueAutomaticVerifications).toHaveBeenLastCalledWith([3], expect.objectContaining({ id: 3 }))
     expect(mockRunVerification).toHaveBeenCalledExactlyOnceWith(3, expect.any(Object))
   })
 
@@ -296,7 +297,7 @@ describe('verifyDeploymentsFourEyes', () => {
     const status = 'pending_baseline'
     const attempt = { basis: 'unchanged', retryCount: 2 }
     mockGetAll.mockResolvedValue([makeDeployment({ four_eyes_status: status, commit_sha: 'a'.repeat(40) })])
-    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[1, attempt]]))
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValue(new Map([[1, attempt]]))
     mockRunVerification.mockRejectedValueOnce(new DeploymentCommitNotFoundError('Missing commit'))
 
     const run = verifyDeploymentsFourEyes({ automatic: true })
@@ -319,7 +320,7 @@ describe('verifyDeploymentsFourEyes', () => {
   ])('only schedules a timed retry when the attempt depends on GitHub ($input)', async ({ status, input, retry }) => {
     const attempt = { basis: 'changed', retryCount: 0 }
     mockGetAll.mockResolvedValue([makeDeployment({ four_eyes_status: status })])
-    vi.mocked(getDueAutomaticVerifications).mockResolvedValueOnce(new Map([[1, attempt]]))
+    vi.mocked(getDueAutomaticVerifications).mockResolvedValue(new Map([[1, attempt]]))
     mockRunVerification.mockImplementationOnce(async (_id, { onInput }) => {
       onInput(input)
       return { status }
@@ -328,7 +329,15 @@ describe('verifyDeploymentsFourEyes', () => {
     await vi.runAllTimersAsync()
     await run
 
-    expect(recordAutomaticVerificationAttempt).toHaveBeenCalledExactlyOnceWith(1, status, attempt, retry)
+    expect(recordAutomaticVerificationAttempt).toHaveBeenCalledExactlyOnceWith(
+      1,
+      status,
+      attempt,
+      retry,
+      null,
+      undefined,
+      'previousDeploymentRateLimited' in input ? input.previousDeploymentRateLimited : undefined,
+    )
   })
 
   it('scopes verification logs to each deployment and its own code delivery', async () => {
@@ -553,6 +562,7 @@ describe('verifyDeploymentsFourEyes', () => {
       null,
       undefined,
       '12345',
+      true,
     )
     expect(result).toEqual({ fetched: 1, errors: 0 })
   })

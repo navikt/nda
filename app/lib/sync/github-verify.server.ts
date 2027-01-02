@@ -1,5 +1,9 @@
 import { getPendingBaselineAutoVerifyEligibleAppIds } from '~/db/application-repositories.server'
-import { getDueAutomaticVerifications, recordAutomaticVerificationAttempt } from '~/db/automatic-verification.server'
+import {
+  getDueAutomaticVerifications,
+  recordAutomaticVerificationAttempt,
+  recordInitialSiblingCandidate,
+} from '~/db/automatic-verification.server'
 import { pool } from '~/db/connection.server'
 import {
   type DeploymentFilters,
@@ -16,14 +20,17 @@ import {
   wakeChangedSiblingWaiters,
 } from '~/db/sibling-verification.server'
 import { isAppBlockedByRunningJob, VERIFICATION_DIFF_CONFLICT_GROUP } from '~/db/sync-jobs.server'
+import { automaticChecksBasisSql, recordAutomaticChecksOutcome } from '~/db/verification-observations.server'
 import { ndaDeploymentUrl } from '~/lib/audit-report-texts'
 import { isDependabotUser } from '~/lib/dependabot'
 import { isApprovedStatus, REVERIFIABLE_STATUSES, REVERIFIABLE_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { VALID_COMMIT_SHA_SQL } from '~/lib/git-constants'
 import { getGitHubRateLimitRemaining } from '~/lib/github'
+import { getGitHubRetryAt } from '~/lib/github/client.server'
 import { getRepositoryIdentityById, parseWorkflowRunUrl, type WorkflowTriggerConfig } from '~/lib/github/git.server'
 import { type DeploymentLogContext, getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 import { refreshCommitChecksOnly, runVerification } from '~/lib/verification'
+import { requiresAutomaticRetry } from '~/lib/verification/retry-policy'
 import { runSiblingVerification, siblingDeferUntil } from '~/lib/verification/sibling-retry.server'
 import {
   DeploymentCommitNotFoundError,
@@ -92,6 +99,8 @@ interface PendingChecksRow {
   github_pr_number: number | null
   trigger_url: string | null
   workflow_trigger_config: WorkflowTriggerConfig | null
+  checks_basis: string
+  checks_retry_count: number
 }
 
 export async function reverifyPendingChecks(
@@ -110,7 +119,8 @@ export async function reverifyPendingChecks(
             d.detected_github_repo_name AS claim_github_repo_name,
             d.deployment_source, r.github_repo_id,
             d.github_pr_number,
-            d.trigger_url, d.workflow_trigger_config
+            d.trigger_url, d.workflow_trigger_config,
+            ${automaticChecksBasisSql} AS checks_basis, d.automatic_checks_retry_count AS checks_retry_count
      FROM deployments d
      JOIN monitored_applications ma ON ma.id = d.monitored_app_id
      LEFT JOIN repositories r ON r.id = d.repository_id
@@ -120,8 +130,18 @@ export async function reverifyPendingChecks(
        AND d.detected_github_owner IS NOT NULL
        AND d.detected_github_repo_name IS NOT NULL
        AND ${VALID_COMMIT_SHA_SQL}
-       AND (d.four_eyes_status = 'pending_baseline'
-            OR COALESCE(d.four_eyes_status, 'unknown') NOT IN (${REVERIFIABLE_STATUSES_SQL}))
+       AND (
+         (d.automatic_checks_basis = ${automaticChecksBasisSql} AND (
+           d.automatic_checks_outcome = 'unfinished'
+           OR d.automatic_checks_next_attempt_at <= now()
+         ))
+         OR (
+           d.automatic_checks_basis IS NULL
+           AND (d.four_eyes_status = 'pending_baseline'
+                OR COALESCE(d.four_eyes_status, 'unknown') NOT IN (${REVERIFIABLE_STATUSES_SQL}))
+           AND jsonb_path_exists(d.commit_checks_data, '$.checks[*] ? (@.status != "completed")')
+         )
+       )
        AND d.created_at > $2
      ORDER BY d.created_at ASC
      LIMIT $3`,
@@ -166,7 +186,7 @@ export async function reverifyPendingChecks(
           triggerUrl = `https://github.com/${owner}/${repo}/actions/runs/${parsedClaimRun.runId}`
         }
       }
-      await refreshCommitChecksOnly(
+      const result = await refreshCommitChecksOnly(
         deployment.id,
         owner,
         repo,
@@ -176,10 +196,30 @@ export async function reverifyPendingChecks(
         deployment.workflow_trigger_config,
         undefined,
         deployment.deployment_source === 'nais_apply' ? (deployment.github_repo_id ?? undefined) : undefined,
+        true,
       )
+      if (result.outcome) {
+        await recordAutomaticChecksOutcome(
+          deployment.id,
+          deployment.checks_basis,
+          result.outcome,
+          deployment.checks_retry_count,
+          getGitHubRetryAt(),
+          result.commitChecks,
+        )
+      }
       fetched++
     } catch (error) {
       errors++
+      if (deployment.checks_basis) {
+        await recordAutomaticChecksOutcome(
+          deployment.id,
+          deployment.checks_basis,
+          'technical_error',
+          deployment.checks_retry_count,
+          getGitHubRetryAt(),
+        )
+      }
       logger.error(`❌ Error refreshing pending checks for deployment ${deployment.id}:`, error)
     }
 
@@ -242,7 +282,9 @@ export async function verifyDeploymentsFourEyes(
       : d.four_eyes_status !== 'pending_baseline' || pendingBaselineEligibleAppIds?.has(d.monitored_app_id),
   )
 
-  const prioritized = filtered.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+  const prioritized = filtered.sort(
+    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || a.id - b.id,
+  )
 
   const toVerify = filters?.limit ? prioritized.slice(0, filters.limit) : prioritized
 
@@ -265,7 +307,10 @@ export async function verifyDeploymentsFourEyes(
     processedCount++
     const deploymentReference =
       deployment.deployment_source_id ?? deployment.nais_deployment_id ?? String(deployment.id)
-    const attempt = due?.get(deployment.id)
+    const attempt = due
+      ? (await getDueAutomaticVerifications([deployment.id], deployment)).get(deployment.id)
+      : undefined
+    if (due && !attempt) continue
 
     try {
       logger.info(`🔍 Verifying deployment ${deploymentReference}...`)
@@ -338,12 +383,21 @@ export async function verifyDeploymentsFourEyes(
 
       if (attempt) {
         const status = result ?? deployment.four_eyes_status
-        if (status && status !== 'pending_sibling_resolution' && ORDINARY_VERIFICATION_STATUSES.includes(status)) {
+        if (status) {
+          if (status === 'pending_sibling_resolution' && input?.previousDeployment) {
+            await recordInitialSiblingCandidate(deployment.id, input.previousDeployment.id)
+          }
+          const retry = !result || !input || requiresAutomaticRetry(result, input)
+          const retryAfter = retry ? getGitHubRetryAt() : null
+          const predecessor = input?.automaticPreviousDeploymentId
           await recordAutomaticVerificationAttempt(
             deployment.id,
             status,
             attempt,
-            !result || !input || requiresAutomaticRetry(result, input),
+            retry,
+            retryAfter,
+            predecessor,
+            input?.previousDeploymentRateLimited,
           )
         }
       }
@@ -392,7 +446,13 @@ export async function verifyDeploymentsFourEyes(
 
       if (error instanceof Error && error.message.includes('rate limit')) {
         if (attempt && deployment.four_eyes_status) {
-          await recordAutomaticVerificationAttempt(deployment.id, deployment.four_eyes_status, attempt, true)
+          await recordAutomaticVerificationAttempt(
+            deployment.id,
+            deployment.four_eyes_status,
+            attempt,
+            true,
+            getGitHubRetryAt(),
+          )
         }
         logger.warn('⚠️  GitHub rate limit reached, stopping verification run')
         rateLimitHit = true
@@ -404,8 +464,10 @@ export async function verifyDeploymentsFourEyes(
   const siblingStats = { woken: 0, applied: 0, unchanged: 0, stale: 0, deferred: 0, waiters: 0, candidates: 0 }
   if (filters?.monitored_app_id) {
     const siblingStartedAt = Date.now()
-    siblingStats.woken = await wakeChangedSiblingWaiters(filters.monitored_app_id)
-    const waiters = await getDueSiblingWaiters(filters.monitored_app_id)
+    if (!automatic) siblingStats.woken = await wakeChangedSiblingWaiters(filters.monitored_app_id)
+    const waiters = automatic
+      ? await getDueSiblingWaiters(filters.monitored_app_id, true)
+      : await getDueSiblingWaiters(filters.monitored_app_id)
     const queueStats = await getSiblingQueueStats(filters.monitored_app_id)
     const dbDurationMs = Date.now() - siblingStartedAt
     if (queueStats.unavailable > 0) {
@@ -420,12 +482,26 @@ export async function verifyDeploymentsFourEyes(
         .filter((work) => work.monitored_app_id === filters.monitored_app_id)
         .map((work) => ({ work, candidate: true })),
     ]) {
+      const attempt = automatic ? (await getDueAutomaticVerifications([work.id])).get(work.id) : undefined
+      if (automatic && !attempt) continue
       const remainingQuota = getGitHubRateLimitRemaining()
       if (
         (remainingQuota !== null && remainingQuota < RATE_LIMIT_SAFETY_BUFFER) ||
         (await isAppBlockedByRunningJob(work.monitored_app_id, VERIFICATION_DIFF_CONFLICT_GROUP, getCurrentJobId()))
       ) {
-        await deferSiblingWork(work, candidate, siblingDeferUntil(work, false))
+        if (attempt) {
+          await recordAutomaticVerificationAttempt(
+            work.id,
+            work.four_eyes_status,
+            attempt,
+            false,
+            getGitHubRetryAt(),
+            undefined,
+            true,
+          )
+        } else {
+          await deferSiblingWork(work, candidate, siblingDeferUntil(work, false))
+        }
         siblingStats.deferred++
         continue
       }
@@ -438,11 +514,23 @@ export async function verifyDeploymentsFourEyes(
         },
         async () => {
           try {
-            const outcome = await runSiblingVerification(work, candidate)
+            const outcome = attempt
+              ? await runSiblingVerification(work, candidate, attempt)
+              : await runSiblingVerification(work, candidate)
             siblingStats[outcome]++
           } catch (error) {
             logger.error('Sibling verification attempt failed', { deploymentId: work.id, error })
-            await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
+            if (attempt) {
+              await recordAutomaticVerificationAttempt(
+                work.id,
+                work.four_eyes_status,
+                attempt,
+                true,
+                getGitHubRetryAt(),
+              )
+            } else {
+              await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
+            }
             siblingStats.deferred++
           }
         },
@@ -479,17 +567,6 @@ export async function verifyDeploymentsFourEyes(
     skipped,
     remaining,
   }
-}
-
-function requiresAutomaticRetry(status: VerificationResult['status'], input: VerificationInput): boolean {
-  if (status === 'error' && input.previousDeploymentLookupFailed && !input.previousDeploymentRateLimited) return false
-  return (
-    input.commitOnBaseBranch === null ||
-    input.previousDeploymentRateLimited === true ||
-    input.previousDeploymentAncestryLookupFailed === true ||
-    input.compareFailed === true ||
-    input.compareTreeLookupFailed === true
-  )
 }
 
 async function verifySingleDeployment(

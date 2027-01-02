@@ -213,14 +213,19 @@ export async function isCommitMissingOnGitHub(owner: string, repo: string, sha: 
     await getGitHubClient().repos.getCommit({ owner, repo, ref: sha })
     return false
   } catch (error) {
-    const failure = error as { status?: number; response?: { data?: { message?: unknown } } } | null
-    const message = failure?.response?.data?.message
-    return (
-      failure?.status === 422 &&
-      typeof message === 'string' &&
-      message.toLowerCase() === `no commit found for sha: ${sha.toLowerCase()}`
-    )
+    return isMissingCommitResponse(error, sha)
   }
+}
+
+export function isMissingCommitResponse(error: unknown, sha: string): boolean {
+  const failure = error as { status?: number; response?: { data?: { message?: unknown } } } | null
+  const message = failure?.response?.data?.message
+  return (
+    isFullCommitSha(sha) &&
+    failure?.status === 422 &&
+    typeof message === 'string' &&
+    message.toLowerCase() === `no commit found for sha: ${sha.toLowerCase()}`
+  )
 }
 
 export async function getSingleCommitMessage(owner: string, repo: string, commitSha: string): Promise<string | null> {

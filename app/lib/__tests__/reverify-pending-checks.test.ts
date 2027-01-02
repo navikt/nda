@@ -68,15 +68,16 @@ describe('reverifyPendingChecks', () => {
     expect(mockRefreshChecksOnly).not.toHaveBeenCalled()
   })
 
-  it('includes proposed baselines and errors in checks-only polling without requiring full verification', async () => {
+  it('requires unfinished historical evidence or an explicit automatic outcome with work due', async () => {
     mockPoolQuery.mockResolvedValue({ rows: [] })
 
     await reverifyPendingChecks(42, 25)
 
     const [sql, params] = mockPoolQuery.mock.calls[0]
     expect(sql).toContain('commit_checks_checked_at IS NULL')
-    expect(sql).toContain("d.four_eyes_status = 'pending_baseline'")
-    expect(sql).toContain("NOT IN ('pending', 'pending_baseline', 'unknown', 'pending_sibling_resolution')")
+    expect(sql).toContain("d.automatic_checks_outcome = 'unfinished'")
+    expect(sql).toContain('d.automatic_checks_next_attempt_at <= now()')
+    expect(sql).toContain('jsonb_path_exists(d.commit_checks_data')
     expect(sql).toContain('d.created_at >')
     expect(params[0]).toBe(42)
     expect(params[2]).toBe(25)
@@ -115,6 +116,7 @@ describe('reverifyPendingChecks', () => {
       undefined,
       undefined,
       undefined,
+      true,
     )
     expect(mockRefreshChecksOnly).toHaveBeenNthCalledWith(
       2,
@@ -127,6 +129,7 @@ describe('reverifyPendingChecks', () => {
       undefined,
       undefined,
       undefined,
+      true,
     )
     expect(result).toEqual({ fetched: 2, errors: 0 })
   })

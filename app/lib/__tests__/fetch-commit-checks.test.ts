@@ -105,7 +105,7 @@ describe('fetchCommitChecks', () => {
 
     const result = await fetchCommitChecks('navikt', 'nda', 'a'.repeat(40))
 
-    expect(result).toEqual({ commitChecks: undefined, attempted: true })
+    expect(result).toEqual({ commitChecks: undefined, attempted: true, outcome: 'definitive' })
     expect(mockSaveCommitSnapshot).not.toHaveBeenCalled()
     expect(mockSaveChecksRawSnapshot).toHaveBeenCalledWith(
       'navikt',
@@ -139,7 +139,7 @@ describe('fetchCommitChecks', () => {
 
     const result = await fetchCommitChecks('navikt', 'nda', 'a'.repeat(40))
 
-    expect(result).toEqual({ commitChecks: undefined, attempted: false })
+    expect(result).toEqual({ commitChecks: undefined, attempted: false, outcome: 'technical_error' })
     expect(mockSaveChecksRawSnapshot).not.toHaveBeenCalled()
     expect(mockSaveCommitSnapshot).not.toHaveBeenCalled()
   })
@@ -149,8 +149,23 @@ describe('fetchCommitChecks', () => {
 
     const result = await fetchCommitChecks('navikt', 'nda', 'a'.repeat(40))
 
-    expect(result).toEqual({ commitChecks: undefined, attempted: false })
+    expect(result).toEqual({ commitChecks: undefined, attempted: false, outcome: 'technical_error' })
     expect(mockSaveCommitSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a confirmed missing SHA from an inconclusive GitHub failure', async () => {
+    const sha = 'a'.repeat(40)
+    mockGetChecksForCommit.mockRejectedValueOnce({
+      status: 422,
+      response: { data: { message: `No commit found for SHA: ${sha}` } },
+    })
+
+    await expect(fetchCommitChecks('navikt', 'nda', sha)).resolves.toEqual({
+      commitChecks: undefined,
+      attempted: false,
+      outcome: 'missing',
+    })
+    expect(mockSaveChecksRawSnapshot).not.toHaveBeenCalled()
   })
 
   it('returns the checks and archives the snapshot when check runs are found', async () => {
@@ -174,6 +189,7 @@ describe('fetchCommitChecks', () => {
         checks: [{ name: 'build', status: 'completed', conclusion: 'success' }],
       },
       attempted: true,
+      outcome: 'definitive',
     })
     expect(mockSaveCommitSnapshot).toHaveBeenCalledWith('navikt', 'nda', 'a'.repeat(40), 'checks', {
       schemaVersion: 1,
@@ -233,6 +249,7 @@ describe('fetchCommitChecks', () => {
     const result = await fetchCommitChecks('navikt', 'nda', 'a'.repeat(40))
 
     expect(result.attempted).toBe(false)
+    expect(result.outcome).toBe('unfinished')
     expect(result.commitChecks?.checks_passed).toBeNull()
     // The check-run data is still archived even though the result isn't definitive yet.
     expect(mockSaveCommitSnapshot).toHaveBeenCalledWith('navikt', 'nda', 'a'.repeat(40), 'checks', {
