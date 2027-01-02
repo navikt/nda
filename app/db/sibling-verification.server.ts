@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { ROOT_APPROVED_STATUSES_SQL } from '~/lib/four-eyes-status'
 import { VALID_COMMIT_SHA_SQL } from '~/lib/git-constants'
+import { getDueAutomaticVerifications } from './automatic-verification.server'
 import { pool } from './connection.server'
 import { repositoryDeploymentSql } from './repository-deployment-sql'
 
@@ -140,16 +141,19 @@ export async function wakeChangedSiblingWaiters(monitoredAppId: number): Promise
   return rowCount ?? 0
 }
 
-export async function getDueSiblingWaiters(monitoredAppId: number): Promise<SiblingWork[]> {
+export async function getDueSiblingWaiters(monitoredAppId: number, changeDriven = false): Promise<SiblingWork[]> {
   const { rows } = await pool.query<SiblingWork>(
     `${WORK_SELECT}
      WHERE d.monitored_app_id = $1 AND ${WAITER_READY_SQL}
        AND d.four_eyes_status = 'pending_sibling_resolution'
-       AND (d.sibling_next_attempt_at IS NULL OR d.sibling_next_attempt_at <= now())
-     ORDER BY d.sibling_next_attempt_at NULLS FIRST, d.created_at, d.id LIMIT $2`,
-    [monitoredAppId, SIBLING_WAITER_LIMIT],
+       ${changeDriven ? '' : 'AND (d.sibling_next_attempt_at IS NULL OR d.sibling_next_attempt_at <= now())'}
+     ORDER BY d.sibling_next_attempt_at NULLS FIRST, d.created_at, d.id
+     LIMIT $2`,
+    [monitoredAppId, changeDriven ? null : SIBLING_WAITER_LIMIT],
   )
-  return rows
+  if (!changeDriven) return rows
+  const due = await getDueAutomaticVerifications(rows.map(({ id }) => id))
+  return rows.filter(({ id }) => due.has(id)).slice(0, SIBLING_WAITER_LIMIT)
 }
 
 export async function getSiblingQueueStats(monitoredAppId: number): Promise<{
@@ -175,7 +179,7 @@ export async function getSiblingQueueStats(monitoredAppId: number): Promise<{
   return rows[0]
 }
 
-export async function getBlockingSiblingCandidates(): Promise<SiblingWork[]> {
+export async function getBlockingSiblingCandidates(changeDriven = false): Promise<SiblingWork[]> {
   const { rows } = await pool.query<SiblingWork>(
     `${WORK_SELECT}
      WHERE ma.is_active = true AND d.four_eyes_status = 'unverified_commits'
@@ -186,12 +190,14 @@ export async function getBlockingSiblingCandidates(): Promise<SiblingWork[]> {
        AND ${VALID_COMMIT_SHA_SQL}
        AND d.detected_github_owner IS NOT NULL AND d.detected_github_repo_name IS NOT NULL
        AND COALESCE(verification_repo.default_branch, ma.default_branch) IS NOT NULL
-       AND (d.sibling_refresh_after IS NULL OR d.sibling_refresh_after <= now())
+       ${changeDriven ? '' : 'AND (d.sibling_refresh_after IS NULL OR d.sibling_refresh_after <= now())'}
        AND ${BLOCKING_WAITER_SQL}
      ORDER BY d.sibling_refresh_after NULLS FIRST, d.created_at, d.id LIMIT $1`,
-    [SIBLING_CANDIDATE_LIMIT],
+    [changeDriven ? null : SIBLING_CANDIDATE_LIMIT],
   )
-  return rows
+  if (!changeDriven) return rows
+  const due = await getDueAutomaticVerifications(rows.map(({ id }) => id))
+  return rows.filter(({ id }) => due.has(id)).slice(0, SIBLING_CANDIDATE_LIMIT)
 }
 
 export async function isBlockingSiblingCandidate(work: SiblingWork): Promise<boolean> {
@@ -214,7 +220,7 @@ export function siblingRetryDelay(deploymentId: number, attempts: number, techni
 export async function deferSiblingWork(
   work: SiblingWork,
   candidate: boolean,
-  retryAt: Date,
+  retryAt: Date | 'infinity',
   attempted = false,
 ): Promise<boolean> {
   const field = candidate ? 'sibling_refresh_after' : 'sibling_next_attempt_at'

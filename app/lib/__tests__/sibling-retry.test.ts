@@ -116,6 +116,7 @@ beforeEach(() => {
   mocks.lock.mockResolvedValue(true)
   mocks.root.mockResolvedValue(true)
   mocks.blocks.mockResolvedValue(true)
+  mocks.defer.mockResolvedValue(true)
   mocks.prepare.mockResolvedValue(null)
   mocks.query.mockResolvedValue({ rows: [], rowCount: 1 })
 })
@@ -151,6 +152,28 @@ it('stores changed basis atomically with the retry state using the transaction c
     { executor: { query: mocks.query }, githubPrDataJson: null },
   )
   expect(mocks.query).toHaveBeenCalledOnce()
+})
+
+it('parks an unchanged automatic sibling decision and reuses observed evidence', async () => {
+  const basis = buildSiblingBasis(work, input, result)
+  const attempt = { basis: '2:current', retryCount: 0 }
+
+  expect(await runSiblingVerification({ ...work, decision_signature: basis.decision }, false, attempt)).toBe(
+    'unchanged',
+  )
+  expect(mocks.fetch.mock.calls[0][6]).toEqual({
+    skipMissingCommit: true,
+    includeComments: false,
+    failOnPrRefreshError: true,
+  })
+  expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('sibling_next_attempt_at = $4'), [
+    work.id,
+    basis.candidateId,
+    JSON.stringify(basis),
+    'infinity',
+    null,
+    1,
+  ])
 })
 
 it('ignores observation timestamps and checks in the decision signature', () => {

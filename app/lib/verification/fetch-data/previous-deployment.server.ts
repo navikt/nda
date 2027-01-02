@@ -1,16 +1,20 @@
 import { pool } from '~/db/connection.server'
+import { getLatestCompareRawSnapshot } from '~/db/github-data.server'
 import {
   PREVIOUS_DEPLOYMENT_MAX_PAGES,
   PREVIOUS_DEPLOYMENT_PAGE_SIZE,
   previousDeploymentCandidateSql,
 } from '~/db/previous-deployment-sql'
 import { repositoryDeploymentSql } from '~/db/repository-deployment-sql'
+import { hasMissingVerificationCommit, saveMissingVerificationCommit } from '~/db/verification-observations.server'
 import {
   NON_DIFFABLE_STATUSES_SQL,
   ROOT_APPROVED_STATUSES_SQL,
   UNAUTHORIZED_STATUSES_SQL,
 } from '~/lib/four-eyes-status'
+import { isFullCommitSha } from '~/lib/git-constants'
 import { getCommitAncestryStatus, getGitHubRateLimitRemaining } from '~/lib/github'
+import { isCommitMissingOnGitHub } from '~/lib/github/git.server'
 import { logger } from '~/lib/logger.server'
 
 export interface RootApprovedSibling {
@@ -246,6 +250,7 @@ async function findAncestorCandidate(
   currentCommitSha: string,
   githubRepoId: string,
   onAncestryLookupFailed?: () => void,
+  reuseEvidence = false,
 ): Promise<PreviousDeploymentResult | 'rate_limited' | null> {
   const knownGithubRepoId = toSafeGithubRepoId(githubRepoId)
   for (const candidate of candidates) {
@@ -257,9 +262,27 @@ async function findAncestorCandidate(
       return 'rate_limited'
     }
 
-    const status = await getCommitAncestryStatus(owner, repo, candidate.commitSha, currentCommitSha, knownGithubRepoId)
+    const cached =
+      reuseEvidence && isFullCommitSha(candidate.commitSha) && isFullCommitSha(currentCommitSha)
+        ? await getLatestCompareRawSnapshot(owner, repo, candidate.commitSha, currentCommitSha, githubRepoId)
+        : null
+    const cachedStatus = (cached?.data as { status?: string } | undefined)?.status
+    if (
+      reuseEvidence &&
+      !cachedStatus &&
+      (await hasMissingVerificationCommit(githubRepoId, currentCommitSha, candidate.commitSha))
+    ) {
+      continue
+    }
+    const status =
+      cachedStatus ??
+      (await getCommitAncestryStatus(owner, repo, candidate.commitSha, currentCommitSha, knownGithubRepoId))
 
     if (status === null) {
+      if (reuseEvidence && (await isCommitMissingOnGitHub(owner, repo, candidate.commitSha))) {
+        await saveMissingVerificationCommit(githubRepoId, currentCommitSha, candidate.commitSha)
+        continue
+      }
       onAncestryLookupFailed?.()
       logger.warn(
         `⚠️ Could not verify ancestry of candidate previous deployment ${candidate.commitSha.substring(0, 7)} for ${owner}/${repo}, skipping`,
@@ -300,6 +323,7 @@ export async function getPreviousDeployment(
   auditStartYear: number | null,
   currentCommitSha: string,
   onAncestryLookupFailed?: () => void,
+  reuseEvidence = false,
 ): Promise<PreviousDeploymentResult | null | 'rate_limited'> {
   if (!githubRepoId) return null
 
@@ -318,6 +342,7 @@ export async function getPreviousDeployment(
       currentCommitSha,
       githubRepoId,
       onAncestryLookupFailed,
+      reuseEvidence,
     )
     if (found === 'rate_limited') {
       logger.warn('getPreviousDeployment: stopping ancestry search early due to GitHub rate limit', {

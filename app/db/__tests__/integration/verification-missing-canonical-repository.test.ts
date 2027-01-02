@@ -1,6 +1,8 @@
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closePool } from '~/db/connection.server'
+import { saveCommitRawSnapshot } from '~/db/github-data.server'
+import { reverifyPendingChecks } from '~/lib/sync/github-verify.server'
 import { fetchVerificationData } from '~/lib/verification/fetch-data.server'
 import { DeploymentCommitNotFoundError } from '~/lib/verification/types'
 import { verifyDeployment } from '~/lib/verification/verify'
@@ -17,6 +19,7 @@ const {
   getWorkflowRun,
   getWorkflowTriggerConfig,
   isCommitOnBranch,
+  refreshCommitChecksOnly,
 } = vi.hoisted(() => ({
   fetchCommitChecks: vi.fn(),
   fetchDeployedPrData: vi.fn(),
@@ -28,6 +31,7 @@ const {
   getWorkflowRun: vi.fn(),
   getWorkflowTriggerConfig: vi.fn(),
   isCommitOnBranch: vi.fn(),
+  refreshCommitChecksOnly: vi.fn(),
 }))
 
 vi.mock('~/lib/github', async () => ({
@@ -37,8 +41,10 @@ vi.mock('~/lib/github', async () => ({
   getSingleCommitMessage,
   getWorkflowTriggerConfig,
   isCommitOnBranch,
+  getGitHubRateLimitRemaining: vi.fn(() => null),
 }))
 vi.mock('~/lib/github/client.server', () => ({
+  getGitHubRetryAt: vi.fn(() => null),
   getGitHubClient: () => ({
     actions: { getWorkflowRun },
     repos: { get: vi.fn().mockResolvedValue({ data: { id: 12345 } }), getCommit },
@@ -47,6 +53,7 @@ vi.mock('~/lib/github/client.server', () => ({
 vi.mock('~/lib/verification/fetch-data/commit-checks.server', () => ({
   fetchCommitChecks,
   getCachedCommitChecks,
+  refreshCommitChecksOnly,
 }))
 vi.mock('~/lib/verification/fetch-data/previous-deployment.server', () => ({
   getPreviousDeployment,
@@ -72,7 +79,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  fetchCommitChecks.mockResolvedValue({ commitChecks: null, attempted: true })
+  fetchCommitChecks.mockResolvedValue({ commitChecks: undefined, attempted: true, outcome: 'definitive' })
   fetchDeployedPrData.mockResolvedValue({
     deployedPr: null,
     mismatchedBaseBranches: [],
@@ -87,6 +94,7 @@ beforeEach(() => {
   getPreviousDeployment.mockResolvedValue(null)
   getSingleCommitMessage.mockResolvedValue(null)
   isCommitOnBranch.mockResolvedValue(true)
+  refreshCommitChecksOnly.mockReset().mockResolvedValue({ outcome: 'definitive', attempted: true })
 })
 
 describe('GitHub lookups for existing deployments', () => {
@@ -159,9 +167,35 @@ describe('GitHub lookups for existing deployments', () => {
     expect(getPreviousDeployment).not.toHaveBeenCalled()
     expect(fetchDeployedPrData).not.toHaveBeenCalled()
 
+    await expect(verify({ skipMissingCommit: true })).rejects.toBeInstanceOf(DeploymentCommitNotFoundError)
+    expect(getCommit).toHaveBeenCalledOnce()
+    expect(isCommitOnBranch).toHaveBeenCalledOnce()
+
     await verify()
     expect(getCommit).toHaveBeenCalledOnce()
     expect(getPreviousDeployment).toHaveBeenCalledOnce()
+  })
+
+  it('reuses a conclusive branch lookup and an identity-scoped commit snapshot on the next automatic attempt', async () => {
+    const { verify, linkRepository } = await setup()
+    await linkRepository()
+    const sha = 'c'.repeat(40)
+    await saveCommitRawSnapshot(
+      'navikt',
+      'previous-name',
+      12345,
+      sha,
+      { commit: { message: 'Persisted commit title' } },
+      { apiVersion: '2022-11-28', apiDeprecatedAt: null, apiSunsetAt: null },
+    )
+
+    await expect(verify({ skipMissingCommit: true }, '')).resolves.toMatchObject({ commitOnBaseBranch: true })
+    await expect(verify({ skipMissingCommit: true }, '')).resolves.toMatchObject({
+      commitOnBaseBranch: true,
+      detectedTitle: 'Persisted commit title',
+    })
+    expect(isCommitOnBranch).toHaveBeenCalledOnce()
+    expect(getSingleCommitMessage).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -176,6 +210,44 @@ describe('GitHub lookups for existing deployments', () => {
 
     await expect(verify({ skipMissingCommit: true })).resolves.toMatchObject({ commitOnBaseBranch: null })
     expect(getPreviousDeployment).toHaveBeenCalledOnce()
+  })
+
+  it('polls only observed unfinished historical checks and stops after a definitive empty result', async () => {
+    const appId = await seedApp(pool, { teamSlug: 'team-a', appName: 'app-a', environment: 'prod' })
+    const seed = async (sha: string, date: Date, checks?: unknown) => {
+      const id = await seedDeployment(pool, {
+        monitoredAppId: appId,
+        teamSlug: 'team-a',
+        environment: 'prod',
+        githubOwner: 'navikt',
+        githubRepo: 'app-a',
+        fourEyesStatus: 'manually_approved',
+        createdAt: date,
+        commitSha: sha,
+      })
+      if (checks) await pool.query('UPDATE deployments SET commit_checks_data = $2 WHERE id = $1', [id, checks])
+      return id
+    }
+    const unfinished = { checks: [{ status: 'in_progress' }] }
+    const eligible = await seed('a'.repeat(40), new Date(), unfinished)
+    await seed('b'.repeat(40), new Date())
+    await seed('c'.repeat(40), new Date(), { checks: [{ status: 'completed' }] })
+    await seed('d'.repeat(40), new Date(Date.now() - 25 * 60 * 60_000), unfinished)
+
+    expect(await reverifyPendingChecks(appId)).toEqual({ fetched: 1, errors: 0 })
+    expect(refreshCommitChecksOnly).toHaveBeenCalledExactlyOnceWith(
+      eligible,
+      'navikt',
+      'app-a',
+      'a'.repeat(40),
+      null,
+      null,
+      null,
+      undefined,
+      undefined,
+      true,
+    )
+    expect(await reverifyPendingChecks(appId)).toEqual({ fetched: 0, errors: 0 })
   })
 
   it('stores a confirmed workflow 404, skips the next automatic lookup, and clears it on manual success', async () => {

@@ -1,5 +1,6 @@
 import { findRepositoryForApp } from '~/db/application-repositories.server'
 import { pool } from '~/db/connection.server'
+import { getLatestCommitRawSnapshot } from '~/db/github-data/commit-raw-snapshots.server'
 import { nearbyApprovedDeploymentSql } from '~/db/previous-deployment-sql'
 import {
   getEffectiveSettingsForApp,
@@ -7,8 +8,17 @@ import {
   getRepositoryIdByGithubRepoId,
   isCurrentOrHistoricalNameForRepositoryId,
 } from '~/db/repositories.server'
-import { getBranchFromWorkflowRun, getSingleCommitMessage, isCommitOnBranch } from '~/lib/github'
 import {
+  automaticChecksBasisSql,
+  type BranchObservation,
+  recordAutomaticChecksOutcome,
+  saveBranchObservation,
+} from '~/db/verification-observations.server'
+import { isFullCommitSha } from '~/lib/git-constants'
+import { getBranchFromWorkflowRun, getSingleCommitMessage, isCommitOnBranch } from '~/lib/github'
+import { getGitHubRetryAt } from '~/lib/github/client.server'
+import {
+  getRepositoryId,
   getRepositoryIdentityById,
   getWorkflowRunLookup,
   isCommitMissingOnGitHub,
@@ -55,10 +65,19 @@ export async function fetchVerificationData(
     trigger_url: string | null
     unavailable_workflow_url: string | null
     workflow_may_have_expired: boolean
+    automatic_branch_observation: BranchObservation | null
+    automatic_checks_basis: string | null
+    automatic_checks_input: string
+    repository_default_branch: string | null
+    branch_name: string | null
+    workflow_trigger_config: VerificationInput['workflowTrigger'] | null
   }>(
     `SELECT d.deployment_source, d.repository_id, d.trigger_url, d.unavailable_workflow_url,
+            d.automatic_branch_observation, d.automatic_checks_basis, ${automaticChecksBasisSql} AS automatic_checks_input,
+            r.default_branch AS repository_default_branch, d.branch_name, d.workflow_trigger_config,
             d.created_at <= CURRENT_TIMESTAMP - 90 * INTERVAL '24 hours' AS workflow_may_have_expired
      FROM deployments d
+     LEFT JOIN repositories r ON r.id = d.repository_id
      WHERE d.id = $1`,
     [deploymentId],
   )
@@ -86,11 +105,26 @@ export async function fetchVerificationData(
     : 'unknown'
   const githubRepoId = repoCheck.repository?.github_repo_id ?? null
   const canonicalRepositoryId = githubRepoId ? await getRepositoryIdByGithubRepoId(githubRepoId) : null
+  const automatic = options?.skipMissingCommit === true
+  const observation = automatic && githubRepoId ? deployment.automatic_branch_observation : null
   if (deployment.deployment_source === 'nais_apply') {
     const numericGithubRepoId = Number(githubRepoId)
+    const cachedIdentity =
+      observation &&
+      observation.githubRepoId === githubRepoId &&
+      observation.owner === repoCheck.effectiveOwner &&
+      observation.repo === repoCheck.effectiveRepo &&
+      observation.branch === deployment.repository_default_branch
+        ? {
+            id: numericGithubRepoId,
+            owner: observation.owner,
+            name: observation.repo,
+            defaultBranch: observation.branch,
+          }
+        : null
     const identity =
       githubRepoId && Number.isSafeInteger(numericGithubRepoId)
-        ? await getRepositoryIdentityById(numericGithubRepoId)
+        ? (cachedIdentity ?? (await getRepositoryIdentityById(numericGithubRepoId)))
         : null
     if (!identity || String(identity.id) !== githubRepoId) {
       throw new Error(`Cannot resolve the GitHub repository for Nais Apply deployment ${deploymentId}`)
@@ -106,16 +140,47 @@ export async function fetchVerificationData(
     repo = repoCheck.effectiveRepo
   }
 
-  const verificationOptions =
-    deployment.deployment_source === 'nais_apply' && githubRepoId ? { ...options, githubRepoId } : options
-  const commitOnBaseBranch = await isCommitOnBranch(owner, repo, commitSha, baseBranch)
+  const verificationOptions = automatic
+    ? { ...options, reuseObservedEvidence: true, ...(githubRepoId ? { githubRepoId } : {}) }
+    : deployment.deployment_source === 'nais_apply' && githubRepoId
+      ? { ...options, githubRepoId }
+      : options
+  const cachedBranch =
+    observation &&
+    observation.owner === owner &&
+    observation.repo === repo &&
+    observation.githubRepoId === githubRepoId &&
+    observation.commitSha === commitSha &&
+    observation.branch === baseBranch
+      ? observation.outcome
+      : undefined
   if (
-    options?.skipMissingCommit &&
-    commitOnBaseBranch === null &&
-    (await isCommitMissingOnGitHub(owner, repo, commitSha))
+    automatic &&
+    githubRepoId &&
+    cachedBranch === undefined &&
+    deployment.deployment_source !== 'nais_apply' &&
+    String(await getRepositoryId(owner, repo)) !== githubRepoId
   ) {
+    throw new Error(`Cannot confirm the GitHub repository for deployment ${deploymentId}`)
+  }
+  const branchOutcome =
+    cachedBranch ??
+    (await isCommitOnBranch(owner, repo, commitSha, baseBranch)) ??
+    (automatic && (await isCommitMissingOnGitHub(owner, repo, commitSha)) ? 'missing' : null)
+  if (automatic && githubRepoId && cachedBranch === undefined && branchOutcome !== null) {
+    await saveBranchObservation(deploymentId, {
+      owner,
+      repo,
+      githubRepoId,
+      commitSha,
+      branch: baseBranch,
+      outcome: branchOutcome,
+    })
+  }
+  if (branchOutcome === 'missing') {
     throw new DeploymentCommitNotFoundError(`GitHub could not find deployment commit ${commitSha} in ${owner}/${repo}`)
   }
+  const commitOnBaseBranch = branchOutcome
 
   let previousDeploymentAncestryLookupFailed = false
   const previousDeploymentResult =
@@ -130,12 +195,14 @@ export async function fetchVerificationData(
           () => {
             previousDeploymentAncestryLookupFailed = true
           },
+          automatic,
         )
       : null
   const previousDeploymentRateLimited = previousDeploymentResult === 'rate_limited'
   const previousDeployment = previousDeploymentRateLimited
     ? null
     : await preferRootApprovedSibling(previousDeploymentResult, commitSha, githubRepoId, monitoredAppId, deploymentId)
+  previousDeploymentAncestryLookupFailed &&= previousDeployment === null
   const previousDeploymentLookupFailed =
     (repositoryStatus === 'active' && (!githubRepoId || !canonicalRepositoryId)) || previousDeploymentRateLimited
 
@@ -235,6 +302,13 @@ export async function fetchVerificationData(
   }
 
   let workflowRun: WorkflowRunResolution | undefined = resolvedWorkflowRun
+  const workflowAlreadyObserved = automatic && deployment.automatic_checks_basis === deployment.automatic_checks_input
+  if (!workflowRun && workflowAlreadyObserved) {
+    workflowRun = {
+      branchName: deployment.branch_name,
+      workflowTriggerConfig: deployment.workflow_trigger_config ?? null,
+    }
+  }
   let lookupWorkflowRun: (() => Promise<WorkflowRunResolution>) | undefined
   const parsed =
     workflowRun === undefined && deployment.workflow_may_have_expired && triggerUrl === deployment.trigger_url
@@ -335,6 +409,7 @@ export async function fetchVerificationData(
     owner,
     repo,
     commitSha,
+    githubRepoId: automatic ? githubRepoId : null,
   })
   const detectedTitle: string | undefined = rawFirstCommitMessage
     ? rawFirstCommitMessage.split('\n')[0].trim().slice(0, 500) || undefined
@@ -344,12 +419,19 @@ export async function fetchVerificationData(
   let commitChecksAttempted: boolean | undefined
   if (!options?.forceRefresh) {
     const cached = await getCachedCommitChecks(deploymentId)
-    if (cached.isCached) {
+    const differentChecksInput =
+      automatic &&
+      deployment.automatic_checks_basis != null &&
+      deployment.automatic_checks_basis !== deployment.automatic_checks_input
+    if (cached.isCached && !differentChecksInput) {
       commitChecks = cached.commitChecks
       commitChecksAttempted = true
     }
   }
-  if (commitChecksAttempted === undefined) {
+  if (
+    commitChecksAttempted === undefined &&
+    (!automatic || deployment.automatic_checks_basis !== deployment.automatic_checks_input)
+  ) {
     const fetched = await fetchCommitChecks(
       owner,
       repo,
@@ -359,6 +441,16 @@ export async function fetchVerificationData(
     )
     commitChecks = fetched.commitChecks
     commitChecksAttempted = fetched.attempted
+    if (automatic) {
+      await recordAutomaticChecksOutcome(
+        deploymentId,
+        deployment.automatic_checks_input,
+        fetched.outcome,
+        0,
+        getGitHubRetryAt(),
+        fetched.commitChecks,
+      )
+    }
   }
 
   return {
@@ -379,6 +471,8 @@ export async function fetchVerificationData(
     previousDeploymentLookupFailed,
     previousDeploymentRateLimited,
     previousDeploymentAncestryLookupFailed,
+    automaticPreviousDeploymentId:
+      automatic && previousDeploymentResult !== 'rate_limited' ? (previousDeploymentResult?.id ?? null) : undefined,
     deployedPr,
     commitsBetween,
     compareFailed,
@@ -429,6 +523,7 @@ export async function resolveRawCommitMessage({
   owner,
   repo,
   commitSha,
+  githubRepoId,
 }: {
   deployedPr: VerificationInput['deployedPr']
   commitsBetween: VerificationInput['commitsBetween']
@@ -436,11 +531,17 @@ export async function resolveRawCommitMessage({
   owner: string
   repo: string
   commitSha: string
+  githubRepoId?: string | null
 }): Promise<string | undefined> {
   if (deployedPr) return undefined
   const fromBetween = commitsBetween[0]?.message
   if (fromBetween) return fromBetween
   if (!previousDeployment) {
+    if (githubRepoId && isFullCommitSha(commitSha)) {
+      const snapshot = await getLatestCommitRawSnapshot(owner, repo, commitSha, githubRepoId)
+      const raw = snapshot?.data as { commit?: { message?: string } } | undefined
+      if (raw?.commit?.message != null) return raw.commit.message
+    }
     const commitMsg = await getSingleCommitMessage(owner, repo, commitSha)
     return commitMsg ?? undefined
   }

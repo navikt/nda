@@ -1,3 +1,4 @@
+import { getLatestCommitRawSnapshot } from '~/db/github-data/commit-raw-snapshots.server'
 import {
   getDerivedCompareDataFromRawSnapshot,
   getLatestCompareSnapshot,
@@ -5,6 +6,7 @@ import {
   saveCompareRawSnapshot,
   saveCompareSnapshot,
 } from '~/db/github-data.server'
+import { isFullCommitSha } from '~/lib/git-constants'
 import { getCommitsBetween, haveSameCommitTree } from '~/lib/github'
 import { logger } from '~/lib/logger.server'
 import {
@@ -29,6 +31,25 @@ export function resolveNoDiffDetection(
   return { noDiffDetected, shouldPersistCompare }
 }
 
+async function compareTrees(
+  owner: string,
+  repo: string,
+  fromSha: string,
+  toSha: string,
+  githubRepoId?: string | number,
+): Promise<boolean | null> {
+  if (githubRepoId != null && isFullCommitSha(fromSha) && isFullCommitSha(toSha)) {
+    const [base, head] = await Promise.all([
+      getLatestCommitRawSnapshot(owner, repo, fromSha, githubRepoId),
+      getLatestCommitRawSnapshot(owner, repo, toSha, githubRepoId),
+    ])
+    const baseTree = (base?.data as { commit?: { tree?: { sha?: string } } } | undefined)?.commit?.tree?.sha
+    const headTree = (head?.data as { commit?: { tree?: { sha?: string } } } | undefined)?.commit?.tree?.sha
+    if (baseTree && headTree) return baseTree === headTree
+  }
+  return haveSameCommitTree(owner, repo, fromSha, toSha)
+}
+
 export async function fetchCommitsBetween(
   owner: string,
   repo: string,
@@ -44,7 +65,8 @@ export async function fetchCommitsBetween(
   treeLookupFailed: boolean
 } | null> {
   if (!options?.forceRefresh) {
-    const cachedCompare = await getLatestCompareSnapshot(owner, repo, fromSha, toSha)
+    const evidenceRepoId = options?.reuseObservedEvidence ? options.githubRepoId : undefined
+    const cachedCompare = evidenceRepoId == null ? await getLatestCompareSnapshot(owner, repo, fromSha, toSha) : null
     if (cachedCompare) {
       logger.info(
         `   📦 Using cached compare data (${cachedCompare.data.commits.length} commits, ${cachedCompare.data.compare.changedFiles} files)`,
@@ -57,7 +79,12 @@ export async function fetchCommitsBetween(
       }
     }
 
-    const derivedCompareData = await getDerivedCompareDataFromRawSnapshot(owner, repo, fromSha, toSha)
+    const derivedCompareData =
+      evidenceRepoId == null
+        ? await getDerivedCompareDataFromRawSnapshot(owner, repo, fromSha, toSha)
+        : isFullCommitSha(fromSha) && isFullCommitSha(toSha)
+          ? await getDerivedCompareDataFromRawSnapshot(owner, repo, fromSha, toSha, evidenceRepoId)
+          : null
     if (derivedCompareData) {
       logger.info(
         `   🗃️  Deriving compare data from raw snapshot (${derivedCompareData.commits.length} commits, ${derivedCompareData.compare.changedFiles} files)`,
@@ -68,7 +95,7 @@ export async function fetchCommitsBetween(
         isEmptyCompare && derivedCompareData.compare.status !== 'identical' && fromSha !== toSha
       let hasSameTree: boolean | null = null
       if (shouldTryTreeFallback) {
-        hasSameTree = await haveSameCommitTree(owner, repo, fromSha, toSha)
+        hasSameTree = await compareTrees(owner, repo, fromSha, toSha, evidenceRepoId)
       }
 
       const { noDiffDetected, shouldPersistCompare } = resolveNoDiffDetection(
@@ -170,6 +197,7 @@ export async function buildCommitsBetweenFromCache(
         forceRefresh: options?.forceRefresh,
         githubRepoId: options?.githubRepoId,
         failOnPrRefreshError: options?.failOnPrRefreshError,
+        reuseObservedEvidence: options?.reuseObservedEvidence,
       },
     )
 

@@ -1,3 +1,4 @@
+import { getDueAutomaticVerifications, recordAutomaticVerificationAttempt } from '~/db/automatic-verification.server'
 import {
   REPOSITORY_ASSESSMENT_SYNC_ADVISORY_LOCK_KEY,
   REPOSITORY_REGISTRATION_SYNC_ADVISORY_LOCK_KEY,
@@ -113,8 +114,22 @@ export async function verifyDeploymentsWithLock(
         : verifyDeploymentsFourEyes(filters),
   )
   if (result.locked) {
+    const due = automatic ? await getDueAutomaticVerifications(blockingCandidates.map(({ id }) => id)) : null
     for (const candidate of blockingCandidates) {
-      await deferSiblingWork(candidate, true, siblingDeferUntil(candidate, false))
+      const attempt = due?.get(candidate.id)
+      if (attempt) {
+        await recordAutomaticVerificationAttempt(
+          candidate.id,
+          candidate.four_eyes_status,
+          attempt,
+          false,
+          siblingDeferUntil(candidate, false),
+          undefined,
+          true,
+        )
+      } else if (!automatic) {
+        await deferSiblingWork(candidate, true, siblingDeferUntil(candidate, false))
+      }
     }
   }
   return result
@@ -144,7 +159,7 @@ export async function runPeriodicSync(): Promise<void> {
       logger.info('🔄 Starting periodic sync cycle...')
 
       const apps = await getAllMonitoredApplications()
-      const blockingCandidates = await getBlockingSiblingCandidates()
+      const blockingCandidates = await getBlockingSiblingCandidates(true)
       logger.info(`📋 Found ${apps.length} monitored applications`)
 
       let syncedCount = 0

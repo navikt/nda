@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto'
+import {
+  type AutomaticVerificationAttempt,
+  recordAutomaticVerificationAttempt,
+} from '~/db/automatic-verification.server'
 import { withTransaction } from '~/db/connection.server'
 import { propagateVerificationToSiblings } from '~/db/monorepo.server'
 import {
@@ -15,13 +19,14 @@ import { getGitHubRetryAt } from '~/lib/github/client.server'
 import { logger } from '~/lib/logger.server'
 import { fetchVerificationData } from './fetch-data.server'
 import { applyPassthroughFields } from './index'
+import { requiresAutomaticRetry, technicalVerificationRetryMinutes } from './retry-policy'
 import {
   prepareVerificationPrData,
   storeVerificationResult,
   updateCommitCache,
   updateDeploymentCommitChecks,
 } from './store-data.server'
-import type { VerificationInput, VerificationResult } from './types'
+import { DeploymentCommitNotFoundError, type VerificationInput, type VerificationResult } from './types'
 import { verifyDeployment } from './verify'
 
 export type SiblingAttemptOutcome = 'applied' | 'unchanged' | 'stale' | 'deferred'
@@ -73,8 +78,34 @@ export function siblingDeferUntil(work: SiblingWork, attempted = true): Date {
   )
 }
 
-export async function runSiblingVerification(work: SiblingWork, candidate = false): Promise<SiblingAttemptOutcome> {
+export async function runSiblingVerification(
+  work: SiblingWork,
+  candidate = false,
+  attempt?: AutomaticVerificationAttempt,
+): Promise<SiblingAttemptOutcome> {
   if (candidate && !(await isBlockingSiblingCandidate(work))) return 'stale'
+  const defer = async (technical: boolean, quota = false): Promise<SiblingAttemptOutcome> => {
+    const reset = attempt ? getGitHubRetryAt() : null
+    const minutes = quota ? 15 : attempt && technical ? technicalVerificationRetryMinutes(attempt.retryCount) : null
+    const retryAt = !attempt
+      ? siblingDeferUntil(work)
+      : minutes === null
+        ? 'infinity'
+        : new Date(Math.max(Date.now() + minutes * 60_000, reset?.getTime() ?? 0))
+    if (!(await deferSiblingWork(work, candidate, retryAt, true))) return 'stale'
+    if (attempt) {
+      await recordAutomaticVerificationAttempt(
+        work.id,
+        work.four_eyes_status,
+        attempt,
+        technical,
+        reset,
+        undefined,
+        quota,
+      )
+    }
+    return technical ? 'deferred' : 'unchanged'
+  }
   let input: VerificationInput
   let result: VerificationResult
   try {
@@ -85,22 +116,25 @@ export async function runSiblingVerification(work: SiblingWork, candidate = fals
       work.environment_name,
       work.default_branch,
       work.monitored_app_id,
-      { forceRefresh: true, includeComments: false, failOnPrRefreshError: true },
+      attempt
+        ? { skipMissingCommit: true, includeComments: false, failOnPrRefreshError: true }
+        : { forceRefresh: true, includeComments: false, failOnPrRefreshError: true },
       work.trigger_url,
       work.verification_repository_id ?? undefined,
     )
     result = verifyDeployment(input)
     applyPassthroughFields(result, input)
   } catch (error) {
+    if (attempt && error instanceof DeploymentCommitNotFoundError) return defer(false)
     logger.error('Sibling verification data fetch failed', { deploymentId: work.id, error })
-    await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
-    return 'deferred'
+    return defer(true)
   }
 
   if (
     result.status === 'error' ||
     input.previousDeploymentLookupFailed ||
     input.previousDeploymentRateLimited ||
+    (attempt && requiresAutomaticRetry(result.status, input)) ||
     (candidate && REVERIFIABLE_STATUSES.includes(result.status))
   ) {
     logger.warn('Sibling verification deferred', {
@@ -108,8 +142,7 @@ export async function runSiblingVerification(work: SiblingWork, candidate = fals
       status: result.status,
       reason: result.approvalDetails.reason,
     })
-    await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
-    return 'deferred'
+    return defer(attempt ? requiresAutomaticRetry(result.status, input) : true, input.previousDeploymentRateLimited)
   }
 
   const root = result.status === 'verified_via_sibling' ? input.previousDeployment : undefined
@@ -118,8 +151,7 @@ export async function runSiblingVerification(work: SiblingWork, candidate = fals
     (!root || root.commitSha !== input.commitSha || !isRootApprovedStatus(root.fourEyesStatus ?? ''))
   ) {
     logger.warn('Sibling verification has no current exact-commit root', { deploymentId: work.id })
-    await deferSiblingWork(work, candidate, siblingDeferUntil(work), true)
-    return 'deferred'
+    return defer(true)
   }
 
   const basis = buildSiblingBasis(work, input, result)
@@ -144,7 +176,9 @@ export async function runSiblingVerification(work: SiblingWork, candidate = fals
     }
 
     const waiting = result.status === 'pending_sibling_resolution'
-    const retryAt = new Date(Date.now() + siblingRetryDelay(work.id, unchanged ? work.sibling_retry_count : 0))
+    const retryAt = attempt
+      ? 'infinity'
+      : new Date(Date.now() + siblingRetryDelay(work.id, unchanged ? work.sibling_retry_count : 0))
     await client.query(
       `UPDATE deployments SET sibling_wait_candidate_id = $2, sibling_wait_basis = $3::jsonb,
          sibling_wait_checked_at = clock_timestamp(), sibling_next_attempt_at = $4,
@@ -161,6 +195,17 @@ export async function runSiblingVerification(work: SiblingWork, candidate = fals
     )
     return unchanged ? 'unchanged' : 'applied'
   })
+
+  if (attempt && outcome !== 'stale') {
+    await recordAutomaticVerificationAttempt(
+      work.id,
+      result.status,
+      attempt,
+      false,
+      null,
+      input.automaticPreviousDeploymentId,
+    )
+  }
 
   if (outcome === 'applied') {
     try {

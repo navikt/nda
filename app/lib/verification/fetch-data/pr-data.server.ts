@@ -9,6 +9,12 @@ import {
 } from '~/db/github-data.server'
 import type { RepositoryCodeDeliveryAssessmentPrSnapshotIds } from '~/db/repository-code-delivery-assessment-sync.server'
 import {
+  getVerificationPrLookup,
+  saveVerificationPrLookup,
+  type VerificationPrLookup,
+} from '~/db/verification-observations.server'
+import { isFullCommitSha } from '~/lib/git-constants'
+import {
   getDetailedPullRequestInfo,
   getDisplayDataFromGitHub,
   getMutablePrDataFromGitHub,
@@ -186,6 +192,7 @@ export interface FetchOptions {
   retryUnavailableWorkflowRun?: boolean
   failOnPrRefreshError?: boolean
   refreshDisplayData?: boolean
+  reuseObservedEvidence?: boolean
   githubRepoId?: number | string
   dataTypes?: ('metadata' | 'reviews' | 'commits' | 'comments' | 'checks')[]
   includeComments?: boolean
@@ -213,6 +220,7 @@ export async function fetchDeployedPrData(
       forceRefresh: options?.forceRefresh,
       githubRepoId: options?.githubRepoId,
       failOnPrRefreshError: options?.failOnPrRefreshError,
+      reuseObservedEvidence: options?.reuseObservedEvidence,
     },
   )
   if (!prNumber) {
@@ -433,17 +441,19 @@ export async function findPrForCommit(
     forceRefresh?: boolean
     githubRepoId?: number | string
     failOnPrRefreshError?: boolean
+    reuseObservedEvidence?: boolean
   },
-): Promise<{
-  prNumber: number | null
-  mismatchedBaseBranches: string[]
-  mismatchedPrNumbers: number[]
-}> {
+): Promise<VerificationPrLookup> {
   const cacheOnly = options?.cacheOnly ?? false
   const forceRefresh = options?.forceRefresh ?? false
+  const observedRepoId = options?.reuseObservedEvidence && isFullCommitSha(commitSha) ? options.githubRepoId : undefined
+  if (!forceRefresh && observedRepoId != null) {
+    const observed = await getVerificationPrLookup(observedRepoId, commitSha, baseBranch ?? '')
+    if (observed) return observed
+  }
 
   let cachedPrs: Array<{ number: number; baseBranch: string }> | null = null
-  if (!forceRefresh && options?.githubRepoId != null) {
+  if (!forceRefresh && observedRepoId == null && options?.githubRepoId != null) {
     const cached = await getLatestCommitAssociatedPrsRawSnapshot(owner, repo, commitSha, options.githubRepoId)
     if (cached?.paginationComplete && Array.isArray(cached.data)) {
       cachedPrs = cached.data.flatMap((entry: { number?: unknown; base?: { ref?: unknown } }) =>
@@ -452,7 +462,7 @@ export async function findPrForCommit(
           : [],
       )
     }
-  } else if (!forceRefresh) {
+  } else if (!forceRefresh && observedRepoId == null) {
     const cached = await getLatestCommitSnapshot(owner, repo, commitSha, 'prs')
     if (cached && cached.schemaVersion >= CURRENT_SCHEMA_VERSION) {
       cachedPrs = (cached.data as { prs: Array<{ number: number; baseBranch: string }> }).prs
@@ -488,7 +498,7 @@ export async function findPrForCommit(
     commitSha,
     true,
     baseBranch,
-    options?.failOnPrRefreshError ?? false,
+    observedRepoId != null || (options?.failOnPrRefreshError ?? false),
   )
 
   await saveCommitSnapshot(owner, repo, commitSha, 'prs', {
@@ -497,11 +507,13 @@ export async function findPrForCommit(
 
   const mismatchedPrs = baseBranch ? allAssociatedPrs.filter((p) => p.baseBranch !== baseBranch) : []
 
-  return {
+  const result = {
     prNumber: pr?.number ?? null,
     mismatchedBaseBranches: mismatchedPrs.map((p) => p.baseBranch),
     mismatchedPrNumbers: mismatchedPrs.map((p) => p.number),
   }
+  if (observedRepoId != null) await saveVerificationPrLookup(observedRepoId, commitSha, baseBranch ?? '', result)
+  return result
 }
 
 export function mapPrDataToVerificationTypes(
