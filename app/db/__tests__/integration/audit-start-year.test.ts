@@ -366,8 +366,13 @@ describe('audit_start_year filter — deviations queries', () => {
       environment: 'prod',
       createdAt: POST_YEAR,
     })
-    await createDeviation({ deployment_id: preDep, reason: 'pre', registered_by: 'tester' })
-    await createDeviation({ deployment_id: postDep, reason: 'post', registered_by: 'tester' })
+    const preDeviation = await createDeviation({ deployment_id: preDep, reason: 'pre', registered_by: 'tester' })
+    const postDeviation = await createDeviation({ deployment_id: postDep, reason: 'post', registered_by: 'tester' })
+    await pool.query('UPDATE deployment_deviations SET created_at = $1 WHERE id IN ($2, $3)', [
+      POST_YEAR,
+      preDeviation.id,
+      postDeviation.id,
+    ])
 
     const result = await getDeviationsForPeriod(appId, new Date('2024-01-01'), new Date('2027-01-01'))
     expect(result).toHaveLength(1)
@@ -402,7 +407,12 @@ describe('audit_start_year filter — deviations queries', () => {
       detectedGithubRepoName: 'app-a',
       detectedGithubRepositoryId: '20001',
     })
-    await createDeviation({ deployment_id: deployment.id, reason: 'Apply deviation', registered_by: 'tester' })
+    const deviation = await createDeviation({
+      deployment_id: deployment.id,
+      reason: 'Apply deviation',
+      registered_by: 'tester',
+    })
+    await pool.query('UPDATE deployment_deviations SET created_at = $1 WHERE id = $2', [POST_YEAR, deviation.id])
 
     const result = await getDeviationsForPeriod(appId, new Date('2024-01-01'), new Date('2027-01-01'))
 

@@ -6,6 +6,7 @@ import {
   saveCompareRawSnapshot,
   saveWorkflowRunRawSnapshot,
 } from '~/db/github-data.server'
+import { isFullCommitSha } from '~/lib/git-constants'
 import { logger } from '~/lib/logger.server'
 import type { CompareData } from '~/lib/verification/types'
 import {
@@ -203,6 +204,22 @@ export async function isCommitOnBranch(
       error as Record<string, unknown>,
     )
     return null
+  }
+}
+
+export async function isCommitMissingOnGitHub(owner: string, repo: string, sha: string): Promise<boolean> {
+  if (!isFullCommitSha(sha)) return false
+  try {
+    await getGitHubClient().repos.getCommit({ owner, repo, ref: sha })
+    return false
+  } catch (error) {
+    const failure = error as { status?: number; response?: { data?: { message?: unknown } } } | null
+    const message = failure?.response?.data?.message
+    return (
+      failure?.status === 422 &&
+      typeof message === 'string' &&
+      message.toLowerCase() === `no commit found for sha: ${sha.toLowerCase()}`
+    )
   }
 }
 

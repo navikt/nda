@@ -25,7 +25,11 @@ import { getRepositoryIdentityById, parseWorkflowRunUrl, type WorkflowTriggerCon
 import { type DeploymentLogContext, getCurrentJobId, logger, runWithDeploymentLogContext } from '~/lib/logger.server'
 import { refreshCommitChecksOnly, runVerification } from '~/lib/verification'
 import { runSiblingVerification, siblingDeferUntil } from '~/lib/verification/sibling-retry.server'
-import type { VerificationInput, VerificationResult } from '~/lib/verification/types'
+import {
+  DeploymentCommitNotFoundError,
+  type VerificationInput,
+  type VerificationResult,
+} from '~/lib/verification/types'
 import { syncDeploymentCoauthors } from './commit-coauthor-sync.server'
 import { autoLinkDependabotGoal, autoLinkGoalKeywords } from './goal-keyword-sync.server'
 
@@ -324,6 +328,14 @@ export async function verifyDeploymentsFourEyes(
         ),
       )
 
+      if (result === 'commit_not_found') {
+        if (attempt && deployment.four_eyes_status) {
+          await recordAutomaticVerificationAttempt(deployment.id, deployment.four_eyes_status, attempt, false)
+        }
+        skipped++
+        continue
+      }
+
       if (attempt) {
         const status = result ?? deployment.four_eyes_status
         if (status && status !== 'pending_sibling_resolution' && ORDINARY_VERIFICATION_STATUSES.includes(status)) {
@@ -490,7 +502,7 @@ async function verifySingleDeployment(
   monitoredAppId?: number,
   trackCoauthors = false,
   onInput?: (input: VerificationInput) => void,
-): Promise<VerificationResult['status'] | null> {
+): Promise<VerificationResult['status'] | 'commit_not_found' | null> {
   if (!monitoredAppId) {
     logger.warn(`⚠️  verifySingleDeployment requires monitoredAppId`)
     return null
@@ -505,11 +517,15 @@ async function verifySingleDeployment(
       monitoredAppId,
       triggerUrl,
       ...(trackCoauthors ? { trackCoauthors } : {}),
-      ...(onInput ? { onInput } : {}),
+      ...(onInput ? { onInput, skipMissingCommit: true } : {}),
     })
 
     return result.status
   } catch (error) {
+    if (error instanceof DeploymentCommitNotFoundError) {
+      logger.info(error.message, { deployment_id: deploymentId })
+      return 'commit_not_found'
+    }
     const message = `❌ Error in verifySingleDeployment for deployment ${deploymentId}:`
     if (error instanceof PrRawSnapshotUnicodeError) {
       logger.error(message, {

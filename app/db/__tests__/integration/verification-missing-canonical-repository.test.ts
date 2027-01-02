@@ -2,6 +2,7 @@ import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closePool } from '~/db/connection.server'
 import { fetchVerificationData } from '~/lib/verification/fetch-data.server'
+import { DeploymentCommitNotFoundError } from '~/lib/verification/types'
 import { verifyDeployment } from '~/lib/verification/verify'
 import { seedApp, seedApplicationRepository, seedDeployment, seedRepository, truncateAllTables } from './helpers'
 
@@ -10,6 +11,7 @@ const {
   fetchDeployedPrData,
   getBranchFromWorkflowRun,
   getCachedCommitChecks,
+  getCommit,
   getPreviousDeployment,
   getSingleCommitMessage,
   getWorkflowRun,
@@ -20,6 +22,7 @@ const {
   fetchDeployedPrData: vi.fn(),
   getBranchFromWorkflowRun: vi.fn(),
   getCachedCommitChecks: vi.fn(),
+  getCommit: vi.fn(),
   getPreviousDeployment: vi.fn(),
   getSingleCommitMessage: vi.fn(),
   getWorkflowRun: vi.fn(),
@@ -38,7 +41,7 @@ vi.mock('~/lib/github', async () => ({
 vi.mock('~/lib/github/client.server', () => ({
   getGitHubClient: () => ({
     actions: { getWorkflowRun },
-    repos: { get: vi.fn().mockResolvedValue({ data: { id: 12345 } }) },
+    repos: { get: vi.fn().mockResolvedValue({ data: { id: 12345 } }), getCommit },
   }),
 }))
 vi.mock('~/lib/verification/fetch-data/commit-checks.server', () => ({
@@ -80,12 +83,13 @@ beforeEach(() => {
   getWorkflowRun.mockReset()
   getBranchFromWorkflowRun.mockResolvedValue(null)
   getCachedCommitChecks.mockResolvedValue({ isCached: true, commitChecks: null })
+  getCommit.mockReset()
   getPreviousDeployment.mockResolvedValue(null)
   getSingleCommitMessage.mockResolvedValue(null)
   isCommitOnBranch.mockResolvedValue(true)
 })
 
-describe('workflow lookup for old deployments', () => {
+describe('GitHub lookups for existing deployments', () => {
   const triggerUrl = 'https://github.com/navikt/app-a/actions/runs/123'
   const notFound = {
     status: 404,
@@ -106,8 +110,10 @@ describe('workflow lookup for old deployments', () => {
     })
     await pool.query('UPDATE deployments SET trigger_url = $2 WHERE id = $1', [deploymentId, triggerUrl])
     return {
-      verify: (options?: { forceRefresh?: boolean; retryUnavailableWorkflowRun?: boolean }, url = triggerUrl) =>
-        fetchVerificationData(deploymentId, commitSha, 'navikt/app-a', 'prod', 'main', appId, options, url),
+      verify: (
+        options?: { forceRefresh?: boolean; retryUnavailableWorkflowRun?: boolean; skipMissingCommit?: boolean },
+        url = triggerUrl,
+      ) => fetchVerificationData(deploymentId, commitSha, 'navikt/app-a', 'prod', 'main', appId, options, url),
       linkRepository: async (historicalName?: string) => {
         const repositoryId = await seedRepository(pool, {
           githubRepoId: '12345',
@@ -140,6 +146,37 @@ describe('workflow lookup for old deployments', () => {
       },
     }
   }
+
+  it('stops automatic verification before ancestry and PR lookup when GitHub confirms the target commit is missing', async () => {
+    const { verify, linkRepository } = await setup()
+    await linkRepository()
+    const sha = 'c'.repeat(40)
+    isCommitOnBranch.mockResolvedValue(null)
+    getCommit.mockRejectedValueOnce({ status: 422, response: { data: { message: `No commit found for SHA: ${sha}` } } })
+
+    await expect(verify({ skipMissingCommit: true })).rejects.toBeInstanceOf(DeploymentCommitNotFoundError)
+    expect(getCommit).toHaveBeenCalledExactlyOnceWith({ owner: 'navikt', repo: 'renamed-app', ref: sha })
+    expect(getPreviousDeployment).not.toHaveBeenCalled()
+    expect(fetchDeployedPrData).not.toHaveBeenCalled()
+
+    await verify()
+    expect(getCommit).toHaveBeenCalledOnce()
+    expect(getPreviousDeployment).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { status: 404, message: 'Not Found' },
+    { status: 422, message: 'Validation Failed' },
+    { status: 503, message: 'Service Unavailable' },
+  ])('continues verification when the commit lookup gives an inconclusive $status', async ({ status, message }) => {
+    const { verify, linkRepository } = await setup()
+    await linkRepository()
+    isCommitOnBranch.mockResolvedValue(null)
+    getCommit.mockRejectedValueOnce({ status, response: { data: { message } } })
+
+    await expect(verify({ skipMissingCommit: true })).resolves.toMatchObject({ commitOnBaseBranch: null })
+    expect(getPreviousDeployment).toHaveBeenCalledOnce()
+  })
 
   it('stores a confirmed workflow 404, skips the next automatic lookup, and clears it on manual success', async () => {
     const { verify, unavailableUrl } = await setup()

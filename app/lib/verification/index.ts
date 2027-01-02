@@ -87,6 +87,7 @@ interface RunVerificationOptions {
   retryUnavailableWorkflowRun?: boolean
   triggerUrl?: string | null
   trackCoauthors?: boolean
+  skipMissingCommit?: boolean
   onInput?: (input: VerificationInput) => void
 }
 
@@ -104,7 +105,11 @@ export async function runVerification(
     options.environmentName,
     options.baseBranch,
     options.monitoredAppId,
-    { forceRefresh: options.forceRefresh, retryUnavailableWorkflowRun: options.retryUnavailableWorkflowRun },
+    {
+      forceRefresh: options.forceRefresh,
+      retryUnavailableWorkflowRun: options.retryUnavailableWorkflowRun,
+      skipMissingCommit: options.skipMissingCommit,
+    },
     options.triggerUrl,
   )
   options.onInput?.(input)
